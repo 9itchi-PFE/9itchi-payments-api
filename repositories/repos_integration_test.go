@@ -37,7 +37,8 @@ func TestPlanRepository(t *testing.T) {
 	assert.Equal(t, map[string]int{"emails_per_month": 0, "resumes": 0, "cv_downloads": 0, "cv_edit": 0, "ats_contact": 0, "ats_summary": 0,
 		"ats_experience": 0, "ats_education": 0, "ats_skills": 0, "ats_layout": 0, "ats_file": 0, "free_applications": 0,
 		"ai_drafts_per_month": 0, "ai_rewrites_per_month": 0, "ai_matches_per_month": 0,
-		"recruiter_searches_per_day": 0, "ai_scores_per_day": 0}, free.Quotas,
+		"recruiter_searches_per_day": 0, "ai_scores_per_day": 0,
+		"app_resumes": 0, "app_books": 0, "app_applications": 0, "app_outreach": 0, "app_alerts": 0}, free.Quotas,
 		"without a subscription: only reading offers, every quota at 0")
 
 	assert.Equal(t, "Découverte", free.Details["fr"].Label)
