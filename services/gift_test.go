@@ -23,7 +23,7 @@ func newGiftSvc(gifts *mocks.GiftRepository, subs *mocks.SubscriptionRepository,
 		now: func() time.Time { return fixedNow }}
 }
 
-func TestGiveMonth(t *testing.T) {
+func TestGiveDays(t *testing.T) {
 	ctx := context.Background()
 	pro := &db.Plan{ID: planA, Name: "Pro", Price: 35, DurationDays: 30, Active: true}
 	top := &db.Plan{ID: planB, Name: "Max", Price: 80, DurationDays: 30, Active: true}
@@ -61,7 +61,7 @@ func TestGiveMonth(t *testing.T) {
 		}
 		gifts := &mocks.GiftRepository{}
 		svc := newGiftSvc(gifts, subs, plans)
-		res, apiErr := svc.GiveMonth(ctx, adminID, userID)
+		res, apiErr := svc.GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Equal(t, "Max", res.PlanName, "the plan the student is on, not the cheapest")
 		assert.Equal(t, 30, res.Days)
@@ -98,7 +98,7 @@ func TestGiveMonth(t *testing.T) {
 			},
 		}
 		gifts := &mocks.GiftRepository{}
-		res, apiErr := newGiftSvc(gifts, subs, plans).GiveMonth(ctx, adminID, userID)
+		res, apiErr := newGiftSvc(gifts, subs, plans).GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Equal(t, "Max", res.PlanName)
 		assert.True(t, expired, "a lapsed subscription is closed first")
@@ -121,7 +121,7 @@ func TestGiveMonth(t *testing.T) {
 				return &out, nil
 			},
 		}
-		res, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, plans).GiveMonth(ctx, adminID, userID)
+		res, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, plans).GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Equal(t, "Pro", res.PlanName)
 	})
@@ -140,7 +140,7 @@ func TestGiveMonth(t *testing.T) {
 			},
 			CreateFn: func(_ context.Context, s *db.Subscription) (*db.Subscription, error) { return s, nil },
 		}
-		res, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, gone).GiveMonth(ctx, adminID, userID)
+		res, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, gone).GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Equal(t, planA, res.PlanID)
 	})
@@ -151,7 +151,7 @@ func TestGiveMonth(t *testing.T) {
 			LastEndedFn: func(context.Context, string) (*db.Subscription, error) { return nil, repositories.ErrNotFound }}
 		gifts := &mocks.GiftRepository{}
 		svc := newGiftSvc(gifts, subs, onlyFree)
-		_, apiErr := svc.GiveMonth(ctx, adminID, userID)
+		_, apiErr := svc.GiveDays(ctx, adminID, userID, 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusConflict, apiErr.Code)
 		assert.Empty(t, gifts.Created)
@@ -168,7 +168,7 @@ func TestGiveMonth(t *testing.T) {
 			touched = true
 			return nil, repositories.ErrNotFound
 		}}
-		_, apiErr := newGiftSvc(gifts, subs, plans).GiveMonth(ctx, adminID, userID)
+		_, apiErr := newGiftSvc(gifts, subs, plans).GiveDays(ctx, adminID, userID, 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusConflict, apiErr.Code)
 		assert.False(t, touched)
@@ -187,7 +187,7 @@ func TestGiveMonth(t *testing.T) {
 				return &db.Subscription{ID: "s1", EndsAt: fixedNow.Add(time.Hour).AddDate(0, 0, 30)}, nil
 			},
 		}
-		_, apiErr := newGiftSvc(gifts, subs, plans).GiveMonth(ctx, adminID, userID)
+		_, apiErr := newGiftSvc(gifts, subs, plans).GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Len(t, gifts.Created, 1)
 	})
@@ -203,7 +203,7 @@ func TestGiveMonth(t *testing.T) {
 		}
 		svc := newGiftSvc(&mocks.GiftRepository{}, subs, plans)
 		svc.events = &mocks.Publisher{Fail: func(string, any) error { return errors.New("broker down") }}
-		res, apiErr := svc.GiveMonth(ctx, adminID, userID)
+		res, apiErr := svc.GiveDays(ctx, adminID, userID, 0)
 		require.Nil(t, apiErr)
 		assert.Equal(t, "Pro", res.PlanName)
 	})
@@ -212,7 +212,7 @@ func TestGiveMonth(t *testing.T) {
 		subs := &mocks.SubscriptionRepository{GetActiveByUserFn: func(context.Context, string) (*db.Subscription, error) {
 			return nil, errors.New("db down")
 		}}
-		_, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, plans).GiveMonth(ctx, adminID, userID)
+		_, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, plans).GiveDays(ctx, adminID, userID, 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
 
@@ -225,7 +225,7 @@ func TestGiveMonth(t *testing.T) {
 			},
 		}
 		svc := newGiftSvc(&mocks.GiftRepository{CreateErr: errors.New("db down")}, ok, plans)
-		_, apiErr = svc.GiveMonth(ctx, adminID, userID)
+		_, apiErr = svc.GiveDays(ctx, adminID, userID, 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
 		assert.Empty(t, svc.events.(*mocks.Publisher).Events, "nothing is announced when nothing was given")
@@ -233,12 +233,43 @@ func TestGiveMonth(t *testing.T) {
 
 	t.Run("bad ids", func(t *testing.T) {
 		svc := newGiftSvc(&mocks.GiftRepository{}, &mocks.SubscriptionRepository{}, plans)
-		_, apiErr := svc.GiveMonth(ctx, adminID, "x")
+		_, apiErr := svc.GiveDays(ctx, adminID, "x", 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
-		_, apiErr = svc.GiveMonth(ctx, "", userID)
+		_, apiErr = svc.GiveDays(ctx, "", userID, 0)
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
+	})
+
+	t.Run("the admin picks the number of days", func(t *testing.T) {
+		end := fixedNow.AddDate(0, 0, 10)
+		subs := &mocks.SubscriptionRepository{
+			GetActiveByUserFn: func(context.Context, string) (*db.Subscription, error) {
+				return &db.Subscription{ID: "s1", UserID: userID, PlanID: planA, Status: "active", EndsAt: end}, nil
+			},
+			AddDaysFn: func(_ context.Context, _ string, days int) (*db.Subscription, error) {
+				assert.Equal(t, 7, days)
+				return &db.Subscription{ID: "s1", PlanID: planA, EndsAt: end.AddDate(0, 0, days)}, nil
+			},
+		}
+		res, apiErr := newGiftSvc(&mocks.GiftRepository{}, subs, plans).GiveDays(ctx, adminID, userID, 7)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 7, res.Days)
+		assert.Equal(t, end.AddDate(0, 0, 7), res.PeriodEnd)
+
+		res, apiErr = newGiftSvc(&mocks.GiftRepository{}, &mocks.SubscriptionRepository{GetActiveByUserFn: none}, plans).
+			GiveDays(ctx, adminID, userID, 3)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 3, res.Days)
+		assert.Equal(t, fixedNow.AddDate(0, 0, 3), res.PeriodEnd)
+	})
+
+	t.Run("days out of 1..365", func(t *testing.T) {
+		for _, days := range []int{-1, 366} {
+			_, apiErr := newGiftSvc(&mocks.GiftRepository{}, &mocks.SubscriptionRepository{}, plans).GiveDays(ctx, adminID, userID, days)
+			require.NotNil(t, apiErr, days)
+			assert.Equal(t, http.StatusBadRequest, apiErr.Code)
+		}
 	})
 }
 
