@@ -65,7 +65,7 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 		adminGroup.GET("/admin/users/:id/subscription", handlers.UserSubscription(services.Subscription))
 		adminGroup.GET("/admin/users/:id/payments", handlers.UserPayments(services.Subscription))
 		adminGroup.GET("/admin/users/:id/gifts", handlers.ListGifts(services.Gift))
-		adminGroup.POST("/admin/users/:id/gifts", handlers.GiveMonth(services.Gift))
+		adminGroup.POST("/admin/users/:id/gifts", handlers.GiveDays(services.Gift))
 		adminGroup.GET("/admin/free-grants", handlers.ListFreeGrants(services.FreeGrant))
 		adminGroup.POST("/admin/free-grants", handlers.GiveFreeGrants(services.FreeGrant))
 		adminGroup.PUT("/admin/free-grants/:email", handlers.UpdateFreeGrant(services.FreeGrant))

@@ -15,8 +15,10 @@ import (
 )
 
 const (
-	// giftDays is the month the team gives, whatever the period of the plan.
+	// giftDays is what the team gives when the admin names no number of days, whatever the period of the plan.
 	giftDays = 30
+	// maxGiftDays bounds one gift: a year.
+	maxGiftDays = 365
 	// giftPause is how long a student who was just given a month cannot be given another: a double click, or two
 	// admins answering the same request, give one month and not two.
 	giftPause = time.Minute
@@ -25,16 +27,17 @@ const (
 )
 
 var (
-	errGiftTooSoon = errors.New("a month was just given to this student")
+	errGiftTooSoon = errors.New("days were just given to this student")
 	errNoPaidPlan  = errors.New("no paid plan to give")
 )
 
 // GiftService holds the business logic of the months the team gives. Handlers stay thin.
 type GiftService interface {
-	// POST /admin/users/:id/gifts: give the student 30 days. A running paid subscription ends 30 days later and
-	// renews as the student left it. Without one, 30 days of a paid plan start now (the plan the student had last,
-	// else the cheapest one) and end without a renewal being asked. Nothing is paid and no receipt is made.
-	GiveMonth(ctx context.Context, adminID, userID string) (*api.GiftResponse, *models.ApiError)
+	// POST /admin/users/:id/gifts: give the student days (0 means 30, at most 365). A running paid subscription
+	// ends that many days later and renews as the student left it. Without one, that many days of a paid plan start
+	// now (the plan the student had last, else the cheapest one) and end without a renewal being asked. Nothing is
+	// paid and no receipt is made.
+	GiveDays(ctx context.Context, adminID, userID string, days int) (*api.GiftResponse, *models.ApiError)
 	// GET /admin/users/:id/gifts: what the team gave this student, newest first
 	ListGifts(ctx context.Context, userID string) (*api.GiftListResponse, *models.ApiError)
 }
@@ -62,12 +65,18 @@ func giftResponse(g *db.Gift, plan *db.Plan) api.GiftResponse {
 	return res
 }
 
-func (s *giftService) GiveMonth(ctx context.Context, adminID, userID string) (*api.GiftResponse, *models.ApiError) {
+func (s *giftService) GiveDays(ctx context.Context, adminID, userID string, days int) (*api.GiftResponse, *models.ApiError) {
 	if !isUUID(adminID) {
 		return nil, badRequest("invalid admin id")
 	}
 	if !isUUID(userID) {
 		return nil, badRequest("invalid user id")
+	}
+	if days == 0 {
+		days = giftDays
+	}
+	if days < 1 || days > maxGiftDays {
+		return nil, badRequest("days must be between 1 and 365")
 	}
 	var gift *db.Gift
 	var plan *db.Plan
@@ -83,7 +92,7 @@ func (s *giftService) GiveMonth(ctx context.Context, adminID, userID string) (*a
 		if len(last) > 0 && now.Sub(last[0].CreatedAt) < giftPause {
 			return errGiftTooSoon
 		}
-		row := &db.Gift{UserID: userID, Days: giftDays, GivenBy: adminID}
+		row := &db.Gift{UserID: userID, Days: days, GivenBy: adminID}
 		cur, err := s.subs.GetActiveByUser(ctx, userID)
 		if err != nil && !errors.Is(err, repositories.ErrNotFound) {
 			return err
@@ -94,7 +103,7 @@ func (s *giftService) GiveMonth(ctx context.Context, adminID, userID string) (*a
 			}
 		}
 		if cur != nil && plan.Price > 0 {
-			moved, err := s.subs.AddDays(ctx, cur.ID, giftDays)
+			moved, err := s.subs.AddDays(ctx, cur.ID, days)
 			if err != nil {
 				return err
 			}
@@ -108,7 +117,7 @@ func (s *giftService) GiveMonth(ctx context.Context, adminID, userID string) (*a
 			}
 			// Stopped from the start: the student did not buy it, so no renewal is asked when it ends.
 			created, err := s.subs.Create(ctx, &db.Subscription{UserID: userID, PlanID: plan.ID, StartsAt: now,
-				EndsAt: now.AddDate(0, 0, giftDays), StoppedAt: &now})
+				EndsAt: now.AddDate(0, 0, days), StoppedAt: &now})
 			if err != nil {
 				return err
 			}
@@ -123,7 +132,7 @@ func (s *giftService) GiveMonth(ctx context.Context, adminID, userID string) (*a
 	case err != nil:
 		return nil, repoError(err, "plan not found")
 	}
-	// After the commit: a broker that is down is logged and never takes the month back.
+	// After the commit: a broker that is down is logged and never takes the days back.
 	payload := map[string]any{"user_id": userID, "gift_id": gift.ID, "plan_id": plan.ID, "plan_name": plan.Name,
 		"days": gift.Days, "ends_at": gift.PeriodEnd.UTC().Format(time.RFC3339)}
 	if err := s.events.Publish(ctx, core.EventSubscriptionGifted, payload); err != nil {

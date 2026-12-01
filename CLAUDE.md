@@ -35,7 +35,7 @@ Plans and quotas (single source of truth for subscriptions), promo codes, sales,
 - Student discount (`services/student.go`): admin sets one percent (0 = off, max 100) and a list of email domains (subdomains count). Applies at checkout only when the JWT email is on a listed domain AND `email_verified` (Google/LinkedIn sign-in, set by account-api); password-only accounts never get it. Stacks on top: % of the price left after launch/sale/promo. Stored as `payments.student_percent`, amount added to `discount_millimes`.
 - Kept launch price: same-plan renewal keeps `launch_millimes` if the gap <= 7 days (`KeepGap`).
 - No auto-charge: student pays each period. Cancel stops renewal, access until `ends_at`; resume only before end. 0 TND checkout skips the gateway (`activateFree`).
-- Gift: 30 days, no payment/receipt; extends a running subscription, else last (or cheapest) plan from now; double-gift guard.
+- Gift: admin-chosen days (body `{"days":N}`, 1-365, default 30), no payment/receipt; extends a running subscription, else last (or cheapest) plan from now; double-gift guard.
 - Renewal reminders: 7 days before end and 7 days after lapse, once per period.
 - Refunds are manual at Flouci (7-day rule, pending legal check); no refund code here.
 

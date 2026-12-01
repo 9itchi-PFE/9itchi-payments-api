@@ -360,15 +360,16 @@ func TestSendRenewalRemindersHandler(t *testing.T) {
 
 type mockGiftSvc struct {
 	admin, student string
+	days           int
 }
 
-func (m *mockGiftSvc) GiveMonth(_ context.Context, adminID, userID string) (*api.GiftResponse, *models.ApiError) {
-	m.admin, m.student = adminID, userID
+func (m *mockGiftSvc) GiveDays(_ context.Context, adminID, userID string, days int) (*api.GiftResponse, *models.ApiError) {
+	m.admin, m.student, m.days = adminID, userID, days
 	if userID == "nope" {
 		return nil, &models.ApiError{Code: http.StatusBadRequest, Error: errors.New("invalid user id")}
 	}
 	if userID == "twice" {
-		return nil, &models.ApiError{Code: http.StatusConflict, Error: errors.New("a month was just given to this student")}
+		return nil, &models.ApiError{Code: http.StatusConflict, Error: errors.New("days were just given to this student")}
 	}
 	return &api.GiftResponse{ID: "g1", PlanName: "Pro", Days: 30, GivenBy: adminID}, nil
 }
@@ -383,18 +384,25 @@ func (m *mockGiftSvc) ListGifts(_ context.Context, userID string) (*api.GiftList
 func TestGiftHandlers(t *testing.T) {
 	const student = "7c9e6679-7425-40de-944b-e07fc1f90ae7"
 	svc := &mockGiftSvc{}
-	w := do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/"+student+"/gifts", "", GiveMonth(svc))
+	w := do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/"+student+"/gifts", "", GiveDays(svc))
 	assert.Equal(t, http.StatusCreated, w.Code)
 	assert.Equal(t, "u-1", svc.admin)
 	assert.Equal(t, student, svc.student)
 	assert.Contains(t, w.Body.String(), `"plan_name":"Pro"`)
 	assert.Contains(t, w.Body.String(), `"days":30`)
+	assert.Equal(t, 0, svc.days, "no body: the service picks the default")
 
-	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/nope/gifts", "", GiveMonth(svc))
+	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/"+student+"/gifts", `{"days":12}`, GiveDays(svc))
+	assert.Equal(t, http.StatusCreated, w.Code)
+	assert.Equal(t, 12, svc.days)
+	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/"+student+"/gifts", `{"days":"x"}`, GiveDays(svc))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
-	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/twice/gifts", "", GiveMonth(svc))
+
+	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/nope/gifts", "", GiveDays(svc))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	w = do(http.MethodPost, "/admin/users/:id/gifts", "/admin/users/twice/gifts", "", GiveDays(svc))
 	assert.Equal(t, http.StatusConflict, w.Code)
-	assert.Contains(t, w.Body.String(), `"error":"a month was just given to this student"`)
+	assert.Contains(t, w.Body.String(), `"error":"days were just given to this student"`)
 
 	w = do(http.MethodGet, "/admin/users/:id/gifts", "/admin/users/"+student+"/gifts", "", ListGifts(svc))
 	assert.Equal(t, http.StatusOK, w.Code)
