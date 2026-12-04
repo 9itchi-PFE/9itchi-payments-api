@@ -1,10 +1,13 @@
 package services
 
 import (
+	"context"
 	"net/http"
 	"time"
 
 	"9itchi-payments-api/core"
+	"9itchi-payments-api/models"
+	"9itchi-payments-api/models/db"
 	"9itchi-payments-api/pkg/account"
 	"9itchi-payments-api/repositories"
 	"9itchi-payments-api/utils"
@@ -43,10 +46,19 @@ func InitServices(config utils.AppConfig, repos *repositories.Repositories) *Ser
 	plans.grants = grants
 	subs := NewSubscriptionService(repos.Subscription, priced, repos.Promo, repos.Student, repos.Payment, repos.Store, providers, events).(*subscriptionService)
 	subs.grants = grants
+	promos := NewPromoService(repos.Promo, priced).(*promoService)
+	// A code is checked on the price checkout will charge this student, kept launch price included.
+	promos.priceFor = func(ctx context.Context, userID string, plan *db.Plan) (*db.Plan, *models.ApiError) {
+		if !isUUID(userID) {
+			return plan, nil
+		}
+		p, _, apiErr := subs.withKeptLaunch(ctx, userID, plan)
+		return p, apiErr
+	}
 	return &Services{
 		Erase:        NewEraseService(repos.Erase),
 		Plan:         plans,
-		Promo:        NewPromoService(repos.Promo, priced),
+		Promo:        promos,
 		Subscription: subs,
 		Issuer:       NewIssuerService(repos.Issuer),
 		Gift:         NewGiftService(repos.Gift, repos.Subscription, priced, repos.Store, events),

@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"9itchi-payments-api/models"
 	"9itchi-payments-api/models/api"
 	"9itchi-payments-api/models/db"
 	"9itchi-payments-api/repositories"
@@ -80,6 +81,23 @@ func TestValidatePromo(t *testing.T) {
 			assert.GreaterOrEqual(t, res.FinalPrice, 0.0)
 		})
 	}
+}
+
+func TestValidatePromoUsesCheckoutPrice(t *testing.T) {
+	promo := &db.PromoCode{ID: "p1", Code: "SAVE", Type: "percentage", Value: 50,
+		ValidFrom: fixedNow.Add(-time.Hour), ValidUntil: fixedNow.Add(time.Hour)}
+	svc := newPromoSvc(activePlan(50), &mocks.PromoRepository{
+		GetByCodeFn: func(context.Context, string) (*db.PromoCode, error) { return promo, nil },
+	})
+	svc.priceFor = func(_ context.Context, _ string, p *db.Plan) (*db.Plan, *models.ApiError) {
+		kept := *p
+		kept.Price = 35 // the launch price this buyer keeps
+		return &kept, nil
+	}
+	res, apiErr := svc.ValidatePromo(context.Background(), "u", api.ValidatePromoRequest{Code: "SAVE", PlanID: planA})
+	require.Nil(t, apiErr)
+	assert.Equal(t, 17.5, res.DiscountAmount)
+	assert.Equal(t, 17.5, res.FinalPrice)
 }
 
 func TestValidatePromoErrors(t *testing.T) {
