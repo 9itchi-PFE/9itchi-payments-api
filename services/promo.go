@@ -37,6 +37,8 @@ type promoService struct {
 	repo  repositories.PromoRepository
 	plans repositories.PlanRepository
 	now   func() time.Time
+	// priceFor prices the plan for this buyer as checkout does (kept launch price); nil = the plan as it is.
+	priceFor func(ctx context.Context, userID string, plan *db.Plan) (*db.Plan, *models.ApiError)
 }
 
 func NewPromoService(repo repositories.PromoRepository, plans repositories.PlanRepository) PromoService {
@@ -113,7 +115,7 @@ func discountFor(promo *db.PromoCode, plan *db.Plan, now time.Time) api.Validate
 	return api.ValidatePromoResponse{Valid: true, DiscountAmount: discount, FinalPrice: math.Max(round2(plan.Price-discount), 0)}
 }
 
-func (s *promoService) ValidatePromo(ctx context.Context, _ string, req api.ValidatePromoRequest) (*api.ValidatePromoResponse, *models.ApiError) {
+func (s *promoService) ValidatePromo(ctx context.Context, userID string, req api.ValidatePromoRequest) (*api.ValidatePromoResponse, *models.ApiError) {
 	if !isUUID(req.PlanID) {
 		return nil, badRequest("invalid plan id")
 	}
@@ -123,6 +125,12 @@ func (s *promoService) ValidatePromo(ctx context.Context, _ string, req api.Vali
 	}
 	if !plan.Active {
 		return nil, repoError(repositories.ErrNotFound, "plan not found")
+	}
+	if s.priceFor != nil {
+		var apiErr *models.ApiError
+		if plan, apiErr = s.priceFor(ctx, userID, plan); apiErr != nil {
+			return nil, apiErr
+		}
 	}
 	promo, err := s.repo.GetByCode(ctx, normalizeCode(req.Code))
 	if errors.Is(err, repositories.ErrNotFound) {
