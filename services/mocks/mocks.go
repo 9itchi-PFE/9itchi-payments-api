@@ -527,3 +527,22 @@ func (m *Users) User(ctx context.Context, id string) (*account.User, error) {
 	}
 	return m.UserFn(ctx, id)
 }
+
+type AutoPromoRepository struct {
+	GetFn    func(ctx context.Context) (*db.AutoPromo, error)
+	UpdateFn func(ctx context.Context, userID string, a *db.AutoPromo) (*db.AutoPromo, error)
+}
+
+func (m *AutoPromoRepository) Get(ctx context.Context) (*db.AutoPromo, error) {
+	if m.GetFn == nil {
+		return &db.AutoPromo{}, nil
+	}
+	return m.GetFn(ctx)
+}
+
+func (m *AutoPromoRepository) Update(ctx context.Context, userID string, a *db.AutoPromo) (*db.AutoPromo, error) {
+	if m.UpdateFn == nil {
+		return a, nil
+	}
+	return m.UpdateFn(ctx, userID, a)
+}

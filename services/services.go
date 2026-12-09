@@ -24,6 +24,7 @@ type Services struct {
 	Gift         GiftService
 	Sale         SaleService
 	Student      StudentDiscountService
+	AutoPromo    AutoPromoService
 	FreeGrant    FreeGrantService
 	Clients      *Clients
 }
@@ -64,6 +65,7 @@ func InitServices(config utils.AppConfig, repos *repositories.Repositories) *Ser
 		Gift:         NewGiftService(repos.Gift, repos.Subscription, priced, repos.Store, events),
 		Sale:         NewSaleService(repos.Sale, repos.Plan),
 		Student:      NewStudentDiscountService(repos.Student),
+		AutoPromo:    NewAutoPromoService(repos.AutoPromo),
 		FreeGrant:    NewFreeGrantService(repos.FreeGrant),
 		Clients: &Clients{
 			Account: accounts,
