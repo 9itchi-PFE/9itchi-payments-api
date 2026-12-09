@@ -18,7 +18,7 @@ type Repositories struct {
 	Sale         SaleRepository
 	Erase        EraseRepository
 	Student      StudentDiscountRepository
-	AutoPromo     AutoPromoRepository
+	AutoPromo    AutoPromoRepository
 	FreeGrant    FreeGrantRepository
 }
 
@@ -42,7 +42,7 @@ func InitRepositories(ctx context.Context, config utils.AppConfig) (*Repositorie
 		Sale:         NewSaleRepository(store),
 		Erase:        NewEraseRepository(store),
 		Student:      NewStudentDiscountRepository(store),
-		AutoPromo:     NewAutoPromoRepository(store),
+		AutoPromo:    NewAutoPromoRepository(store),
 		FreeGrant:    NewFreeGrantRepository(store),
 	}, nil
 }
