@@ -147,3 +147,13 @@ func TestUpdateBannerValidates(t *testing.T) {
 		}
 	}
 }
+
+func TestBannerFixedPromoShowsAmountAndPercent(t *testing.T) {
+	p := goodPromo(bannerNow.Add(2 * time.Hour))
+	p.Type, p.Value = promoFixed, 16
+	plans := []db.Plan{{ID: "a", Price: 56}, {ID: "b", Price: 110}, {ID: "c", Price: 0}}
+	got, _ := newBanner(true, nil, p, plans).MyOfferBanner(context.Background())
+	if got.Offer == nil || got.Offer.Amount != 16 || got.Offer.Percent != 15 {
+		t.Fatalf("got %+v", got.Offer)
+	}
+}
