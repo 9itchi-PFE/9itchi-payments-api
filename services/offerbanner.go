@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"math"
+	"slices"
 	"time"
 
 	"9itchi-payments-api/models"
@@ -112,7 +113,7 @@ func (s *offerBannerService) pick(ctx context.Context, source, id string) (*api.
 		if err != nil || p == nil {
 			return nil, notFoundIfNil(err)
 		}
-		return &api.Offer{Kind: "promo", Key: "promo:" + p.ID, Code: p.Code, Percent: promoPercent(p), EndsAt: p.ValidUntil}, nil
+		return &api.Offer{Kind: "promo", Key: "promo:" + p.ID, Code: p.Code, Percent: s.promoPercent(ctx, p), Amount: promoAmount(p), EndsAt: p.ValidUntil}, nil
 	case "sale":
 		sale, err := s.sales.GetByID(ctx, id)
 		if err != nil || sale == nil {
@@ -241,12 +242,35 @@ func (s *offerBannerService) autoPromoOffer(ctx context.Context, now time.Time) 
 	if now.Before(p.ValidFrom) || !now.Before(p.ValidUntil) || (p.UsageLimit > 0 && p.UsedCount >= p.UsageLimit) {
 		return nil, nil
 	}
-	return &api.Offer{Kind: "promo", Key: "promo:" + p.ID + ":" + p.ValidUntil.UTC().Format(time.RFC3339), Code: p.Code, Percent: promoPercent(p), EndsAt: p.ValidUntil}, nil
+	return &api.Offer{Kind: "promo", Key: "promo:" + p.ID + ":" + p.ValidUntil.UTC().Format(time.RFC3339), Code: p.Code, Percent: s.promoPercent(ctx, p), Amount: promoAmount(p), EndsAt: p.ValidUntil}, nil
 }
 
-func promoPercent(p *db.PromoCode) int {
-	if p.Type != promoPercentage {
+// promoPercent is the share of the price a code takes off. A fixed amount is shown against the dearest paid plan
+// the code applies to, so the banner can say both "-16 TND" and "-15%".
+func (s *offerBannerService) promoPercent(ctx context.Context, p *db.PromoCode) int {
+	if p.Type == promoPercentage {
+		return int(math.Round(p.Value))
+	}
+	plans, err := s.plans.List(ctx, true)
+	if err != nil {
 		return 0
 	}
-	return int(math.Round(p.Value))
+	top := 0.0
+	for _, pl := range plans {
+		if pl.Price > top && (len(p.PlanIDs) == 0 || slices.Contains(p.PlanIDs, pl.ID)) {
+			top = pl.Price
+		}
+	}
+	if top <= 0 {
+		return 0
+	}
+	return int(math.Round(math.Min(p.Value, top) / top * 100))
+}
+
+// promoAmount is the amount in TND of a fixed code (0 for a percentage).
+func promoAmount(p *db.PromoCode) float64 {
+	if p.Type == promoPercentage {
+		return 0
+	}
+	return p.Value
 }

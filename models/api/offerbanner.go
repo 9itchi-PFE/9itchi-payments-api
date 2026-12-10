@@ -26,12 +26,14 @@ type OfferBannerResponse struct {
 }
 
 // Offer is one ending offer. Kind is promo, sale or launch; Key changes when the offer changes, so a closed banner
-// stays closed for the same offer only. Percent is 0 when unknown (a fixed-amount code).
+// stays closed for the same offer only. Percent is the share of the price; for a fixed-amount
+// code it is worked out on the dearest plan the code applies to, and Amount is the amount in TND.
 type Offer struct {
 	Kind    string    `json:"kind"`
 	Key     string    `json:"key"`
 	Name    string    `json:"name,omitempty"`
 	Code    string    `json:"code,omitempty"`
 	Percent int       `json:"percent"`
+	Amount  float64   `json:"amount,omitempty"`
 	EndsAt  time.Time `json:"ends_at"`
 }
