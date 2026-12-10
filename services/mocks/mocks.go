@@ -546,3 +546,16 @@ func (m *AutoPromoRepository) Update(ctx context.Context, userID string, a *db.A
 	}
 	return m.UpdateFn(ctx, userID, a)
 }
+
+type OfferBannerRepository struct {
+	Enabled bool
+}
+
+func (m *OfferBannerRepository) Get(context.Context) (*db.OfferBanner, error) {
+	return &db.OfferBanner{Enabled: m.Enabled}, nil
+}
+
+func (m *OfferBannerRepository) Update(_ context.Context, _ string, enabled bool) (*db.OfferBanner, error) {
+	m.Enabled = enabled
+	return &db.OfferBanner{Enabled: enabled}, nil
+}

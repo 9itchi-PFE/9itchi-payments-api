@@ -42,6 +42,7 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 		userGroup.GET("/receipt-issuer", handlers.GetReceiptIssuer(services.Issuer))
 		userGroup.GET("/student-discount/me", handlers.MyStudentDiscount(services.Student))
 		userGroup.GET("/auto-promo", handlers.MyAutoPromo(services.AutoPromo))
+		userGroup.GET("/offer-banner", handlers.MyOfferBanner(services.OfferBanner))
 	}
 
 	// admin endpoints
@@ -65,6 +66,8 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 		adminGroup.PUT("/admin/student-discount", handlers.UpdateStudentDiscount(services.Student))
 		adminGroup.GET("/admin/auto-promo", handlers.GetAutoPromo(services.AutoPromo))
 		adminGroup.PUT("/admin/auto-promo", handlers.UpdateAutoPromo(services.AutoPromo))
+		adminGroup.GET("/admin/offer-banner", handlers.GetOfferBanner(services.OfferBanner))
+		adminGroup.PUT("/admin/offer-banner", handlers.UpdateOfferBanner(services.OfferBanner))
 		adminGroup.GET("/admin/users/:id/subscription", handlers.UserSubscription(services.Subscription))
 		adminGroup.GET("/admin/users/:id/payments", handlers.UserPayments(services.Subscription))
 		adminGroup.GET("/admin/users/:id/gifts", handlers.ListGifts(services.Gift))
