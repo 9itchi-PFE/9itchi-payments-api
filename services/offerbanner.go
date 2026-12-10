@@ -44,12 +44,20 @@ func endOfDay(day time.Time) time.Time {
 	return time.Date(y, m, d+1, 0, 0, 0, 0, tunis)
 }
 
+func settingResponse(b *db.OfferBanner) *api.OfferBannerSettingResponse {
+	id := ""
+	if b.SourceID != nil {
+		id = *b.SourceID
+	}
+	return &api.OfferBannerSettingResponse{Enabled: b.Enabled, Source: b.Source, SourceID: id, EndsAt: b.EndsAt, UpdatedAt: b.UpdatedAt}
+}
+
 func (s *offerBannerService) GetOfferBanner(ctx context.Context) (*api.OfferBannerSettingResponse, *models.ApiError) {
 	b, err := s.repo.Get(ctx)
 	if err != nil {
 		return nil, repoError(err, "offer banner not found")
 	}
-	return &api.OfferBannerSettingResponse{Enabled: b.Enabled, UpdatedAt: b.UpdatedAt}, nil
+	return settingResponse(b), nil
 }
 
 func (s *offerBannerService) UpdateOfferBanner(ctx context.Context, userID string, req api.UpdateOfferBannerRequest) (*api.OfferBannerSettingResponse, *models.ApiError) {
@@ -59,11 +67,102 @@ func (s *offerBannerService) UpdateOfferBanner(ctx context.Context, userID strin
 	if req.Enabled == nil {
 		return nil, badRequest("enabled is required")
 	}
-	b, err := s.repo.Update(ctx, userID, *req.Enabled)
+	source := req.Source
+	if source == "" {
+		source = bannerAuto
+	}
+	next := &db.OfferBanner{Enabled: *req.Enabled, Source: source}
+	if source == bannerAuto {
+		// An automatic banner follows the offers' own ends: no pick, no custom time.
+		if req.SourceID != "" || req.EndsAt != nil {
+			return nil, badRequest("an automatic banner takes no offer and no end time")
+		}
+	} else {
+		if !isUUID(req.SourceID) {
+			return nil, badRequest("pick the " + source + " the banner is about")
+		}
+		if _, err := s.pick(ctx, source, req.SourceID); err != nil {
+			if errors.Is(err, repositories.ErrNotFound) {
+				return nil, badRequest(source + " not found")
+			}
+			return nil, repoError(err, source+" not found")
+		}
+		next.SourceID = &req.SourceID
+		if req.EndsAt != nil {
+			if !req.EndsAt.After(s.now()) {
+				return nil, badRequest("the end time must be in the future")
+			}
+			next.EndsAt = req.EndsAt
+		}
+	}
+	b, err := s.repo.Update(ctx, userID, next)
 	if err != nil {
 		return nil, repoError(err, "offer banner not found")
 	}
-	return &api.OfferBannerSettingResponse{Enabled: b.Enabled, UpdatedAt: b.UpdatedAt}, nil
+	return settingResponse(b), nil
+}
+
+const bannerAuto = "auto"
+
+// pick is the offer the admin chose, with its own end (zero when a plan has no launch end).
+func (s *offerBannerService) pick(ctx context.Context, source, id string) (*api.Offer, error) {
+	switch source {
+	case "promo":
+		p, err := s.promo.GetByID(ctx, id)
+		if err != nil || p == nil {
+			return nil, notFoundIfNil(err)
+		}
+		return &api.Offer{Kind: "promo", Key: "promo:" + p.ID, Code: p.Code, Percent: promoPercent(p), EndsAt: p.ValidUntil}, nil
+	case "sale":
+		sale, err := s.sales.GetByID(ctx, id)
+		if err != nil || sale == nil {
+			return nil, notFoundIfNil(err)
+		}
+		return &api.Offer{Kind: "sale", Key: "sale:" + sale.ID, Name: sale.Name, Percent: sale.Percent, EndsAt: endOfDay(sale.EndsOn)}, nil
+	default:
+		p, err := s.plans.GetByID(ctx, id)
+		if err != nil || p == nil {
+			return nil, notFoundIfNil(err)
+		}
+		o := &api.Offer{Kind: "launch", Key: "plan:" + p.ID, Name: p.Name}
+		if p.RegularPrice != nil && *p.RegularPrice > 0 && p.Price < *p.RegularPrice {
+			o.Percent = int(math.Round((1 - p.Price/(*p.RegularPrice)) * 100))
+		}
+		if p.LaunchEndsOn != nil {
+			o.EndsAt = endOfDay(*p.LaunchEndsOn)
+		}
+		return o, nil
+	}
+}
+
+func notFoundIfNil(err error) error {
+	if err != nil {
+		return err
+	}
+	return repositories.ErrNotFound
+}
+
+// manual is the banner of a picked offer: no 7-day window, the custom end time when the admin set one.
+func (s *offerBannerService) manual(ctx context.Context, b *db.OfferBanner, now time.Time) (*api.OfferBannerResponse, *models.ApiError) {
+	if b.SourceID == nil {
+		return &api.OfferBannerResponse{}, nil
+	}
+	o, err := s.pick(ctx, b.Source, *b.SourceID)
+	if errors.Is(err, repositories.ErrNotFound) {
+		return &api.OfferBannerResponse{}, nil // the picked offer was deleted
+	}
+	if err != nil {
+		return nil, repoError(err, b.Source+" not found")
+	}
+	if b.EndsAt != nil {
+		o.EndsAt = *b.EndsAt
+		// A new end time is a new countdown: whoever closed the banner sees it again.
+		o.Key += ":" + b.EndsAt.UTC().Format(time.RFC3339)
+	}
+	if o.EndsAt.IsZero() || !o.EndsAt.After(now) {
+		return &api.OfferBannerResponse{}, nil
+	}
+	return &api.OfferBannerResponse{Offer: o}, nil
 }
 
 func (s *offerBannerService) MyOfferBanner(ctx context.Context) (*api.OfferBannerResponse, *models.ApiError) {
@@ -75,6 +174,9 @@ func (s *offerBannerService) MyOfferBanner(ctx context.Context) (*api.OfferBanne
 		return &api.OfferBannerResponse{}, nil
 	}
 	now := s.now()
+	if setting.Source != bannerAuto {
+		return s.manual(ctx, setting, now)
+	}
 	var found []api.Offer
 
 	// A sale running today. A promo code cannot be used during a sale, so then no code is announced.

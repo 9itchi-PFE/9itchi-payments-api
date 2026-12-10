@@ -8,14 +8,14 @@ import (
 	"github.com/jackc/pgx/v5"
 )
 
-const offerBannerColumns = `enabled, updated_by, updated_at`
+const offerBannerColumns = `enabled, source, source_id, ends_at, updated_by, updated_at`
 
-// OfferBannerRepository is the only layer that touches PostgreSQL for the banner switch.
+// OfferBannerRepository is the only layer that touches PostgreSQL for the banner settings.
 type OfferBannerRepository interface {
 	// Get returns the single row (seeded on by the migrations).
 	Get(ctx context.Context) (*db.OfferBanner, error)
-	// Update sets the switch and records who changed it.
-	Update(ctx context.Context, userID string, enabled bool) (*db.OfferBanner, error)
+	// Update replaces the settings and records who changed them.
+	Update(ctx context.Context, userID string, b *db.OfferBanner) (*db.OfferBanner, error)
 }
 
 type offerBannerRepository struct {
@@ -37,11 +37,12 @@ func (r *offerBannerRepository) Get(ctx context.Context) (*db.OfferBanner, error
 	return out, MapError(err)
 }
 
-func (r *offerBannerRepository) Update(ctx context.Context, userID string, enabled bool) (*db.OfferBanner, error) {
+func (r *offerBannerRepository) Update(ctx context.Context, userID string, b *db.OfferBanner) (*db.OfferBanner, error) {
 	ctx, cancel := QueryTimeout(ctx)
 	defer cancel()
 	rows, err := r.store.Conn(ctx).Query(ctx,
-		`UPDATE offer_banner SET enabled = $1, updated_by = $2, updated_at = now() WHERE id RETURNING `+offerBannerColumns, enabled, userID)
+		`UPDATE offer_banner SET enabled = $1, source = $2, source_id = $3, ends_at = $4, updated_by = $5, updated_at = now()
+		 WHERE id RETURNING `+offerBannerColumns, b.Enabled, b.Source, b.SourceID, b.EndsAt, userID)
 	if err != nil {
 		return nil, MapError(err)
 	}

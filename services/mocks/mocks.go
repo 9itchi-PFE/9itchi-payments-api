@@ -548,14 +548,21 @@ func (m *AutoPromoRepository) Update(ctx context.Context, userID string, a *db.A
 }
 
 type OfferBannerRepository struct {
-	Enabled bool
+	Enabled  bool
+	Source   string
+	SourceID *string
+	EndsAt   *time.Time
 }
 
 func (m *OfferBannerRepository) Get(context.Context) (*db.OfferBanner, error) {
-	return &db.OfferBanner{Enabled: m.Enabled}, nil
+	src := m.Source
+	if src == "" {
+		src = "auto"
+	}
+	return &db.OfferBanner{Enabled: m.Enabled, Source: src, SourceID: m.SourceID, EndsAt: m.EndsAt}, nil
 }
 
-func (m *OfferBannerRepository) Update(_ context.Context, _ string, enabled bool) (*db.OfferBanner, error) {
-	m.Enabled = enabled
-	return &db.OfferBanner{Enabled: enabled}, nil
+func (m *OfferBannerRepository) Update(_ context.Context, _ string, b *db.OfferBanner) (*db.OfferBanner, error) {
+	m.Enabled, m.Source, m.SourceID, m.EndsAt = b.Enabled, b.Source, b.SourceID, b.EndsAt
+	return b, nil
 }
