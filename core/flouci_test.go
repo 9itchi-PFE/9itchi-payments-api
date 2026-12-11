@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"9itchi-payments-api/utils"
@@ -127,5 +128,47 @@ func TestFlouciVerifyPayment(t *testing.T) {
 	assert.False(t, paid)
 
 	_, err = p.VerifyPayment(context.Background(), "")
+	assert.Error(t, err)
+}
+
+func TestFlouciInspect(t *testing.T) {
+	var body string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		assert.Equal(t, "/api/v2/verify_payment/ref-1", r.URL.Path)
+		_, _ = w.Write([]byte(body))
+	}))
+	defer srv.Close()
+	p := NewFlouciProvider(flouciCfg(srv.URL), srv.Client())
+	ctx := context.Background()
+	long := strings.Repeat("é", 250)
+
+	for _, c := range []struct {
+		name string
+		body string
+		want PaymentInfo
+	}{
+		{"paid", `{"success":true,"result":{"type":"card","status":"SUCCESS"}}`, PaymentInfo{State: StatePaid}},
+		{"preauth is paid", `{"success":true,"result":{"type":"card","status":"PREAUTH_SUCCESS"}}`, PaymentInfo{State: StatePaid}},
+		{"pending", `{"success":true,"result":{"type":"NA","status":"PENDING"}}`, PaymentInfo{State: StatePending}},
+		{"unknown status is pending", `{"success":true,"result":{"status":"WHATEVER"}}`, PaymentInfo{State: StatePending}},
+		{"expired", `{"success":true,"result":{"type":"NA","status":"EXPIRED","details":{}}}`, PaymentInfo{State: StateExpired}},
+		{"card declined: code and text, nothing of the payer", `{"success":true,"result":{"type":"card","status":"FAILURE","details":{"details":"Rejected Authorization - Invalid CCV2 [140: processing.error.140]","payment_system":"VISA","name":"Jane Doe","email":"jane@example.com","pan":"4111111111111111"}}}`,
+			PaymentInfo{State: StateFailed, Method: "card", Code: "140", Detail: "Rejected Authorization - Invalid CCV2 [140: processing.error.140]"}},
+		{"negative code", `{"success":true,"result":{"type":"card","status":"FAILURE","details":{"details":"Bad [-5: x]"}}}`, PaymentInfo{State: StateFailed, Method: "card", Code: "-5", Detail: "Bad [-5: x]"}},
+		{"system failure without details", `{"success":true,"result":{"type":"wallet","status":"SYSTEM_FAILURE"}}`, PaymentInfo{State: StateFailed, Method: "wallet"}},
+		{"details of an unexpected shape", `{"success":true,"result":{"type":"card","status":"FAILURE","details":"oops"}}`, PaymentInfo{State: StateFailed, Method: "card"}},
+		{"text without a code", `{"success":true,"result":{"type":"card","status":"FAILURE","details":{"details":"Declined"}}}`, PaymentInfo{State: StateFailed, Method: "card", Detail: "Declined"}},
+		{"text cut at 200 characters", `{"success":true,"result":{"type":"card","status":"FAILURE","details":{"details":"` + long + `"}}}`, PaymentInfo{State: StateFailed, Method: "card", Detail: strings.Repeat("é", 200)}},
+	} {
+		body = c.body
+		got, err := p.Inspect(ctx, "ref-1")
+		require.NoError(t, err, c.name)
+		assert.Equal(t, c.want, got, c.name)
+	}
+
+	body = `{"success":false}`
+	_, err := p.Inspect(ctx, "ref-1")
+	assert.Error(t, err, "an unsuccessful answer says nothing about the payment")
+	_, err = p.Inspect(ctx, "")
 	assert.Error(t, err)
 }

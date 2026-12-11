@@ -11,6 +11,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -22,7 +23,8 @@ const (
 	// FlouciHTTPTimeout bounds every call to the gateway.
 	FlouciHTTPTimeout = 30 * time.Second
 	maxFlouciBody     = 1 << 20
-	flouciStatusPaid  = "SUCCESS"
+	// maxFlouciDetail bounds the decline text kept from the gateway.
+	maxFlouciDetail = 200
 )
 
 type flouciProvider struct {
@@ -146,19 +148,61 @@ func (f *flouciProvider) VerifyWebhook(payload []byte, signature string) (string
 }
 
 func (f *flouciProvider) VerifyPayment(ctx context.Context, ref string) (bool, error) {
+	info, err := f.Inspect(ctx, ref)
+	return info.State == StatePaid, err
+}
+
+// flouciCode finds the bank code in a decline text such as "Rejected Authorization - Invalid CCV2 [140: processing.error.140]".
+var flouciCode = regexp.MustCompile(`\[(-?\d+):`)
+
+// Inspect maps the Flouci status (SUCCESS | PREAUTH_SUCCESS paid, FAILURE | SYSTEM_FAILURE failed, EXPIRED expired,
+// anything else pending). Of result.details only the decline text is read: the rest holds the payer's data.
+func (f *flouciProvider) Inspect(ctx context.Context, ref string) (PaymentInfo, error) {
 	if ref == "" {
-		return false, fmt.Errorf("flouci: payment reference required")
+		return PaymentInfo{}, fmt.Errorf("flouci: payment reference required")
 	}
 	var out struct {
 		Success bool `json:"success"`
 		Result  struct {
-			Status string `json:"status"`
+			Type    string          `json:"type"`
+			Status  string          `json:"status"`
+			Details json.RawMessage `json:"details"`
 		} `json:"result"`
 	}
 	if err := f.do(ctx, http.MethodGet, "/api/v2/verify_payment/"+url.PathEscape(ref), nil, &out); err != nil {
-		return false, err
+		return PaymentInfo{}, err
 	}
-	return out.Success && out.Result.Status == flouciStatusPaid, nil
+	if !out.Success {
+		return PaymentInfo{}, fmt.Errorf("flouci: verify payment not successful")
+	}
+	info := PaymentInfo{State: StatePending}
+	switch out.Result.Status {
+	case "SUCCESS", "PREAUTH_SUCCESS":
+		info.State = StatePaid
+	case "FAILURE", "SYSTEM_FAILURE":
+		info.State = StateFailed
+	case "EXPIRED":
+		info.State = StateExpired
+	}
+	if info.State == StatePaid || info.State == StatePending {
+		return info, nil
+	}
+	if t := out.Result.Type; t != "" && t != "NA" {
+		info.Method = t
+	}
+	var d struct {
+		Details string `json:"details"`
+	}
+	if json.Unmarshal(out.Result.Details, &d) == nil && d.Details != "" {
+		if m := flouciCode.FindStringSubmatch(d.Details); m != nil {
+			info.Code = m[1]
+		}
+		info.Detail = d.Details
+		if r := []rune(info.Detail); len(r) > maxFlouciDetail {
+			info.Detail = string(r[:maxFlouciDetail])
+		}
+	}
+	return info, nil
 }
 
 // sendableWebhookURL skips unset or local URLs, which the gateway cannot reach.

@@ -29,3 +29,9 @@ type Payment struct {
 	CreatedAt   time.Time  `db:"created_at" json:"created_at"`
 	UpdatedAt   time.Time  `db:"updated_at" json:"updated_at"`
 }
+
+// Failure is why a payment ended in failure: where (Stage) and why (Reason), plus what the gateway said (Method, Code,
+// Detail: all may be empty, never the payer's details).
+type Failure struct {
+	Stage, Reason, Method, Code, Detail string
+}

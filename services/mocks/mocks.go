@@ -189,8 +189,8 @@ type PaymentRepository struct {
 	SetProviderRefFn   func(ctx context.Context, id, ref string) error
 	GetByProviderRefFn func(ctx context.Context, provider, ref string) (*db.Payment, error)
 	MarkCompletedFn    func(ctx context.Context, id string) (bool, error)
-	MarkFailedFn       func(ctx context.Context, id, stage, reason string) (bool, error)
-	ExpirePendingFn    func(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error)
+	MarkFailedFn       func(ctx context.Context, id string, f db.Failure) (bool, error)
+	ListStalePendingFn func(ctx context.Context, olderThan time.Duration, limit int) ([]db.Payment, error)
 	SetPeriodFn        func(ctx context.Context, id string, start, end time.Time) error
 	GetFn              func(ctx context.Context, userID, id string) (*db.Payment, error)
 	ListCompletedFn    func(ctx context.Context, userID string, limit int) ([]db.Payment, error)
@@ -245,18 +245,18 @@ func (m *PaymentRepository) MarkCompleted(ctx context.Context, id string) (bool,
 	return m.MarkCompletedFn(ctx, id)
 }
 
-func (m *PaymentRepository) MarkFailed(ctx context.Context, id, stage, reason string) (bool, error) {
+func (m *PaymentRepository) MarkFailed(ctx context.Context, id string, f db.Failure) (bool, error) {
 	if m.MarkFailedFn == nil {
 		return false, nil
 	}
-	return m.MarkFailedFn(ctx, id, stage, reason)
+	return m.MarkFailedFn(ctx, id, f)
 }
 
-func (m *PaymentRepository) ExpirePending(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error) {
-	if m.ExpirePendingFn == nil {
+func (m *PaymentRepository) ListStalePending(ctx context.Context, olderThan time.Duration, limit int) ([]db.Payment, error) {
+	if m.ListStalePendingFn == nil {
 		return nil, nil
 	}
-	return m.ExpirePendingFn(ctx, olderThan, limit, stage, reason)
+	return m.ListStalePendingFn(ctx, olderThan, limit)
 }
 
 type PaymentProvider struct {
@@ -264,6 +264,7 @@ type PaymentProvider struct {
 	CreateCheckoutFn   func(ctx context.Context, req core.CheckoutRequest) (core.CheckoutResult, error)
 	VerifyWebhookFn    func(payload []byte, signature string) (string, error)
 	VerifyPaymentFn    func(ctx context.Context, ref string) (bool, error)
+	InspectFn          func(ctx context.Context, ref string) (core.PaymentInfo, error)
 	CreateCheckoutCall int
 }
 
@@ -289,6 +290,21 @@ func (m *PaymentProvider) VerifyPayment(ctx context.Context, ref string) (bool, 
 		return false, nil
 	}
 	return m.VerifyPaymentFn(ctx, ref)
+}
+
+// Inspect uses InspectFn; without it, VerifyPaymentFn tells paid from pending (nothing set: pending).
+func (m *PaymentProvider) Inspect(ctx context.Context, ref string) (core.PaymentInfo, error) {
+	if m.InspectFn != nil {
+		return m.InspectFn(ctx, ref)
+	}
+	paid, err := m.VerifyPayment(ctx, ref)
+	if err != nil {
+		return core.PaymentInfo{}, err
+	}
+	if paid {
+		return core.PaymentInfo{State: core.StatePaid}, nil
+	}
+	return core.PaymentInfo{State: core.StatePending}, nil
 }
 
 // Transactor runs fn directly (no database), like a transaction that always commits.
