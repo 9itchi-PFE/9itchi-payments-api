@@ -94,3 +94,31 @@ type RenewalRemindersResponse struct {
 	Lapsed int `json:"lapsed"`
 	Failed int `json:"failed"`
 }
+
+// PaymentFailureItem is one failed payment of GET /admin/payments/failures. UserID only: the client looks the person up.
+type PaymentFailureItem struct {
+	ID             string    `json:"id"`
+	UserID         string    `json:"user_id"`
+	PlanName       string    `json:"plan_name"`
+	AmountMillimes int64     `json:"amount_millimes"`
+	Status         string    `json:"status"`
+	Provider       string    `json:"provider"`
+	ProviderRef    string    `json:"provider_ref"` // the gateway payment id; ID is what the gateway calls developer_tracking_id
+	Stage          string    `json:"stage"`
+	Reason         string    `json:"reason"`
+	Method         string    `json:"method"`
+	Code           string    `json:"code"`
+	Detail         string    `json:"detail"`
+	CreatedAt      time.Time `json:"created_at"`
+}
+
+// PaymentFailuresResponse is the newest failed payments (at most the limit) and how many match before the limit.
+type PaymentFailuresResponse struct {
+	Items []PaymentFailureItem `json:"items"`
+	Total int                  `json:"total"`
+}
+
+// PaymentFailuresQuery holds the raw query of GET /admin/payments/failures; the service validates it.
+type PaymentFailuresQuery struct {
+	From, To, Kind, Limit string
+}

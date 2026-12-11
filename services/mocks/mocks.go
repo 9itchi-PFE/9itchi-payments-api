@@ -191,6 +191,7 @@ type PaymentRepository struct {
 	MarkCompletedFn    func(ctx context.Context, id string) (bool, error)
 	MarkFailedFn       func(ctx context.Context, id string, f db.Failure) (bool, error)
 	ListStalePendingFn func(ctx context.Context, olderThan time.Duration, limit int) ([]db.Payment, error)
+	ListFailuresFn     func(ctx context.Context, from, to time.Time, kind string, limit int) ([]db.PaymentFailureRow, int, error)
 	SetPeriodFn        func(ctx context.Context, id string, start, end time.Time) error
 	GetFn              func(ctx context.Context, userID, id string) (*db.Payment, error)
 	ListCompletedFn    func(ctx context.Context, userID string, limit int) ([]db.Payment, error)
@@ -250,6 +251,13 @@ func (m *PaymentRepository) MarkFailed(ctx context.Context, id string, f db.Fail
 		return false, nil
 	}
 	return m.MarkFailedFn(ctx, id, f)
+}
+
+func (m *PaymentRepository) ListFailures(ctx context.Context, from, to time.Time, kind string, limit int) ([]db.PaymentFailureRow, int, error) {
+	if m.ListFailuresFn == nil {
+		return nil, 0, nil
+	}
+	return m.ListFailuresFn(ctx, from, to, kind, limit)
 }
 
 func (m *PaymentRepository) ListStalePending(ctx context.Context, olderThan time.Duration, limit int) ([]db.Payment, error) {

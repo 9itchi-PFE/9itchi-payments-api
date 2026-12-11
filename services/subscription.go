@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"time"
 
 	"9itchi-payments-api/core"
@@ -72,6 +73,9 @@ type SubscriptionService interface {
 	// the paid ones (lost webhook), fail the declined and the abandoned ones and raise payment.failed once for each
 	// (called by schedule-api)
 	ExpirePendingPayments(ctx context.Context) (*api.ExpirePendingResponse, *models.ApiError)
+	// GET /admin/payments/failures: the failed payments of a period (UTC days of created_at, default the last 30,
+	// at most 366), newest first; kind failed (default, not abandoned) | abandoned | all; limit default 100, max 500
+	ListFailures(ctx context.Context, q api.PaymentFailuresQuery) (*api.PaymentFailuresResponse, *models.ApiError)
 }
 
 type subscriptionService struct {
@@ -641,6 +645,63 @@ func (s *subscriptionService) ExpirePendingPayments(ctx context.Context) (*api.E
 		}
 	}
 	return res, nil
+}
+
+const (
+	failuresDefaultDays  = 30
+	failuresMaxDays      = 366
+	failuresDefaultLimit = 100
+	failuresMaxLimit     = 500
+)
+
+func (s *subscriptionService) ListFailures(ctx context.Context, q api.PaymentFailuresQuery) (*api.PaymentFailuresResponse, *models.ApiError) {
+	today := s.now().UTC().Truncate(24 * time.Hour)
+	from, to := today.AddDate(0, 0, 1-failuresDefaultDays), today
+	var err error
+	if q.To != "" {
+		if to, err = time.Parse(time.DateOnly, q.To); err != nil {
+			return nil, badRequest("invalid to date, expected YYYY-MM-DD")
+		}
+		if q.From == "" {
+			from = to.AddDate(0, 0, 1-failuresDefaultDays)
+		}
+	}
+	if q.From != "" {
+		if from, err = time.Parse(time.DateOnly, q.From); err != nil {
+			return nil, badRequest("invalid from date, expected YYYY-MM-DD")
+		}
+	}
+	if from.After(to) {
+		return nil, badRequest("from is after to")
+	}
+	if int(to.Sub(from).Hours()/24)+1 > failuresMaxDays {
+		return nil, badRequest("period is longer than 366 days")
+	}
+	kind := q.Kind
+	switch kind {
+	case "":
+		kind = db.FailureKindFailed
+	case db.FailureKindFailed, db.FailureKindAbandoned, db.FailureKindAll:
+	default:
+		return nil, badRequest("kind must be failed, abandoned or all")
+	}
+	limit := failuresDefaultLimit
+	if q.Limit != "" {
+		if limit, err = strconv.Atoi(q.Limit); err != nil || limit < 1 {
+			return nil, badRequest("limit must be a positive number")
+		}
+		limit = min(limit, failuresMaxLimit)
+	}
+	rows, total, err := s.payments.ListFailures(ctx, from, to.AddDate(0, 0, 1), kind, limit)
+	if err != nil {
+		return nil, repoError(err, "payment not found")
+	}
+	out := &api.PaymentFailuresResponse{Items: make([]api.PaymentFailureItem, 0, len(rows)), Total: total}
+	for _, r := range rows {
+		out.Items = append(out.Items, api.PaymentFailureItem{ID: r.ID, UserID: r.UserID, PlanName: r.PlanName, AmountMillimes: r.AmountMillimes,
+			Status: r.Status, Provider: r.Provider, ProviderRef: r.ProviderRef, Stage: r.Stage, Reason: r.Reason, Method: r.Method, Code: r.Code, Detail: r.Detail, CreatedAt: r.CreatedAt})
+	}
+	return out, nil
 }
 
 // keeps is the launch price, in millimes, the holder of sub keeps on plan: the launch price they subscribed at,

@@ -35,3 +35,28 @@ type Payment struct {
 type Failure struct {
 	Stage, Reason, Method, Code, Detail string
 }
+
+// PaymentFailureRow is one failed payment as the admin list shows it: no payer name or email, only the user id.
+// Null failure columns (payments failed before they existed) read as "".
+type PaymentFailureRow struct {
+	ID             string    `db:"id"`
+	UserID         string    `db:"user_id"`
+	PlanName       string    `db:"plan_name"`
+	AmountMillimes int64     `db:"amount_millimes"`
+	Status         string    `db:"status"`
+	Provider       string    `db:"provider"`
+	ProviderRef    string    `db:"provider_ref"`
+	Stage          string    `db:"stage"`
+	Reason         string    `db:"reason"`
+	Method         string    `db:"method"`
+	Code           string    `db:"code"`
+	Detail         string    `db:"detail"`
+	CreatedAt      time.Time `db:"created_at"`
+}
+
+// Kinds of failed payment the admin list filters on.
+const (
+	FailureKindFailed    = "failed"    // failed and not abandoned: refused by the gateway or broken at checkout
+	FailureKindAbandoned = "abandoned" // the payer left
+	FailureKindAll       = "all"
+)

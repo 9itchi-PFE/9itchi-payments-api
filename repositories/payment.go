@@ -26,6 +26,9 @@ type PaymentRepository interface {
 	MarkFailed(ctx context.Context, id string, f db.Failure) (flipped bool, err error)
 	// ListStalePending returns the pending payments created more than olderThan ago, oldest first, at most limit.
 	ListStalePending(ctx context.Context, olderThan time.Duration, limit int) ([]db.Payment, error)
+	// ListFailures returns the failed payments created in [from, to) of one kind (db.FailureKind*), newest first, at
+	// most limit, and how many match before the limit.
+	ListFailures(ctx context.Context, from, to time.Time, kind string, limit int) (rows []db.PaymentFailureRow, total int, err error)
 	// SetPeriod stores the days a payment paid for.
 	SetPeriod(ctx context.Context, id string, start, end time.Time) error
 	// Get returns one payment of userID (ErrNotFound otherwise).
@@ -118,6 +121,39 @@ func (r *paymentRepository) ListStalePending(ctx context.Context, olderThan time
 	}
 	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[db.Payment])
 	return out, MapError(err)
+}
+
+func (r *paymentRepository) ListFailures(ctx context.Context, from, to time.Time, kind string, limit int) ([]db.PaymentFailureRow, int, error) {
+	ctx, cancel := QueryTimeout(ctx)
+	defer cancel()
+	rows, err := r.store.Conn(ctx).Query(ctx,
+		`SELECT p.id, p.user_id, COALESCE(pl.name, '') AS plan_name, p.amount_millimes, p.status, p.provider, COALESCE(p.provider_ref, '') AS provider_ref,
+		        COALESCE(p.failure_stage, '') AS stage, COALESCE(p.failure_reason, '') AS reason,
+		        COALESCE(p.failure_method, '') AS method, COALESCE(p.failure_code, '') AS code,
+		        COALESCE(p.failure_detail, '') AS detail, p.created_at, count(*) OVER () AS total
+		 FROM payments p LEFT JOIN plans pl ON pl.id = p.plan_id
+		 WHERE p.status = 'failed' AND p.created_at >= $1 AND p.created_at < $2
+		   AND ($3 = 'all'
+		        OR ($3 = 'abandoned' AND p.failure_reason = 'abandoned')
+		        OR ($3 = 'failed' AND p.failure_reason IS DISTINCT FROM 'abandoned'))
+		 ORDER BY p.created_at DESC, p.id DESC LIMIT $4`, from, to, kind, limit)
+	if err != nil {
+		return nil, 0, MapError(err)
+	}
+	type row struct {
+		db.PaymentFailureRow
+		Total int `db:"total"`
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[row])
+	if err != nil {
+		return nil, 0, MapError(err)
+	}
+	items := make([]db.PaymentFailureRow, len(out))
+	total := 0
+	for i := range out {
+		items[i], total = out[i].PaymentFailureRow, out[i].Total
+	}
+	return items, total, nil
 }
 
 func (r *paymentRepository) SetPeriod(ctx context.Context, id string, start, end time.Time) error {

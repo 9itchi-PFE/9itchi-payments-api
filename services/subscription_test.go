@@ -1075,3 +1075,80 @@ func countOf(names []string, want string) int {
 	}
 	return n
 }
+
+func TestListFailures(t *testing.T) {
+	ctx := context.Background()
+	today := fixedNow.UTC().Truncate(24 * time.Hour)
+	var gotFrom, gotTo time.Time
+	var gotKind string
+	var gotLimit int
+	pays := &mocks.PaymentRepository{ListFailuresFn: func(_ context.Context, from, to time.Time, kind string, limit int) ([]db.PaymentFailureRow, int, error) {
+		gotFrom, gotTo, gotKind, gotLimit = from, to, kind, limit
+		return []db.PaymentFailureRow{{ID: "p1", UserID: userID, PlanName: "Mensuel", AmountMillimes: 35000, Status: "failed",
+			Provider: "flouci", ProviderRef: "fl-1", Stage: "return_failed", Reason: "declined", Method: "card", Code: "140", Detail: "Rejected", CreatedAt: fixedNow}}, 12, nil
+	}}
+	svc := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, pays, nil)
+
+	t.Run("defaults: last 30 days, failed, 100", func(t *testing.T) {
+		res, apiErr := svc.ListFailures(ctx, api.PaymentFailuresQuery{})
+		require.Nil(t, apiErr)
+		assert.Equal(t, today.AddDate(0, 0, -29), gotFrom)
+		assert.Equal(t, today.AddDate(0, 0, 1), gotTo, "the end day is included")
+		assert.Equal(t, "failed", gotKind)
+		assert.Equal(t, 100, gotLimit)
+		assert.Equal(t, 12, res.Total)
+		require.Len(t, res.Items, 1)
+		assert.Equal(t, api.PaymentFailureItem{ID: "p1", UserID: userID, PlanName: "Mensuel", AmountMillimes: 35000, Status: "failed",
+			Provider: "flouci", ProviderRef: "fl-1", Stage: "return_failed", Reason: "declined", Method: "card", Code: "140", Detail: "Rejected", CreatedAt: fixedNow}, res.Items[0])
+	})
+	t.Run("explicit period, kind and limit (capped at 500)", func(t *testing.T) {
+		_, apiErr := svc.ListFailures(ctx, api.PaymentFailuresQuery{From: "2026-01-01", To: "2026-01-31", Kind: "abandoned", Limit: "9999"})
+		require.Nil(t, apiErr)
+		assert.Equal(t, time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC), gotFrom)
+		assert.Equal(t, time.Date(2026, 2, 1, 0, 0, 0, 0, time.UTC), gotTo)
+		assert.Equal(t, "abandoned", gotKind)
+		assert.Equal(t, 500, gotLimit)
+		_, apiErr = svc.ListFailures(ctx, api.PaymentFailuresQuery{Kind: "all"})
+		require.Nil(t, apiErr)
+		assert.Equal(t, "all", gotKind)
+	})
+	t.Run("only to: 30 days ending there; 366 days is the longest", func(t *testing.T) {
+		_, apiErr := svc.ListFailures(ctx, api.PaymentFailuresQuery{To: "2026-03-31"})
+		require.Nil(t, apiErr)
+		assert.Equal(t, time.Date(2026, 3, 2, 0, 0, 0, 0, time.UTC), gotFrom)
+		_, apiErr = svc.ListFailures(ctx, api.PaymentFailuresQuery{From: "2025-01-01", To: "2026-01-01"})
+		require.Nil(t, apiErr, "366 days")
+		_, apiErr = svc.ListFailures(ctx, api.PaymentFailuresQuery{From: "2024-12-31", To: "2026-01-01"})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
+	})
+	t.Run("bad input is a 400 and never reaches the repository", func(t *testing.T) {
+		for _, q := range []api.PaymentFailuresQuery{
+			{From: "01/01/2026"}, {To: "nope"}, {From: "2026-02-01", To: "2026-01-01"}, {Kind: "other"}, {Limit: "0"}, {Limit: "-3"}, {Limit: "x"},
+		} {
+			calls := 0
+			p := &mocks.PaymentRepository{ListFailuresFn: func(context.Context, time.Time, time.Time, string, int) ([]db.PaymentFailureRow, int, error) {
+				calls++
+				return nil, 0, nil
+			}}
+			_, apiErr := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, p, nil).ListFailures(ctx, q)
+			require.NotNil(t, apiErr, "%+v", q)
+			assert.Equal(t, http.StatusBadRequest, apiErr.Code)
+			assert.Zero(t, calls)
+		}
+	})
+	t.Run("no rows: empty list, not null", func(t *testing.T) {
+		res, apiErr := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, &mocks.PaymentRepository{}, nil).ListFailures(ctx, api.PaymentFailuresQuery{})
+		require.Nil(t, apiErr)
+		assert.NotNil(t, res.Items)
+		assert.Zero(t, res.Total)
+	})
+	t.Run("repository error", func(t *testing.T) {
+		p := &mocks.PaymentRepository{ListFailuresFn: func(context.Context, time.Time, time.Time, string, int) ([]db.PaymentFailureRow, int, error) {
+			return nil, 0, errors.New("db down")
+		}}
+		_, apiErr := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, p, nil).ListFailures(ctx, api.PaymentFailuresQuery{})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
+	})
+}

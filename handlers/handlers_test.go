@@ -98,6 +98,12 @@ func (m *mockSubSvc) ResumeSubscription(context.Context, string) (*api.MySubscri
 func (m *mockSubSvc) SendRenewalReminders(context.Context) (*api.RenewalRemindersResponse, *models.ApiError) {
 	return &api.RenewalRemindersResponse{Due: 2, Lapsed: 1}, nil
 }
+func (m *mockSubSvc) ListFailures(_ context.Context, q api.PaymentFailuresQuery) (*api.PaymentFailuresResponse, *models.ApiError) {
+	if q.From == "bad" {
+		return nil, &models.ApiError{Code: http.StatusBadRequest, Error: errors.New("invalid from date")}
+	}
+	return &api.PaymentFailuresResponse{Items: []api.PaymentFailureItem{{ID: "p1", Reason: q.Kind + q.Limit}}, Total: 7}, nil
+}
 func (m *mockSubSvc) ExpirePendingPayments(context.Context) (*api.ExpirePendingResponse, *models.ApiError) {
 	return &api.ExpirePendingResponse{Failed: 3, Abandoned: 2, Completed: 1}, nil
 }
@@ -359,6 +365,15 @@ func TestSendRenewalRemindersHandler(t *testing.T) {
 	w := do(http.MethodPost, "/internal/subscriptions/renewal-reminders", "/internal/subscriptions/renewal-reminders", "", SendRenewalReminders(&mockSubSvc{}))
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `{"due":2,"lapsed":1,"failed":0}`, w.Body.String())
+}
+
+func TestListPaymentFailuresHandler(t *testing.T) {
+	w := do(http.MethodGet, "/admin/payments/failures", "/admin/payments/failures?kind=all&limit=5", "", ListPaymentFailures(&mockSubSvc{}))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Contains(t, w.Body.String(), `"reason":"all5"`, "query reaches the service")
+	assert.Contains(t, w.Body.String(), `"total":7`)
+	w = do(http.MethodGet, "/admin/payments/failures", "/admin/payments/failures?from=bad", "", ListPaymentFailures(&mockSubSvc{}))
+	assert.Equal(t, http.StatusBadRequest, w.Code)
 }
 
 func TestExpirePendingPaymentsHandler(t *testing.T) {
