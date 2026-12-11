@@ -3,6 +3,7 @@ package services
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"testing"
 	"time"
@@ -146,17 +147,61 @@ func TestCheckout(t *testing.T) {
 		}
 	})
 	t.Run("provider failure marks the payment failed", func(t *testing.T) {
-		var failed string
-		pays := &mocks.PaymentRepository{CreateFn: createFn, MarkFailedFn: func(_ context.Context, id string) error { failed = id; return nil }}
+		var failed, stage, reason string
+		pays := &mocks.PaymentRepository{CreateFn: createFn, MarkFailedFn: func(_ context.Context, id, st, re string) (bool, error) {
+			failed, stage, reason = id, st, re
+			return true, nil
+		}}
 		prov := &mocks.PaymentProvider{CreateCheckoutFn: func(context.Context, core.CheckoutRequest) (core.CheckoutResult, error) {
 			return core.CheckoutResult{}, errors.New("flouci: status 500")
 		}}
-		_, apiErr := newSubSvc(&mocks.SubscriptionRepository{}, activePlan(50), save, pays, prov).
-			Checkout(ctx, userID, api.CheckoutRequest{PlanID: planA})
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, activePlan(50), save, pays, prov)
+		_, apiErr := svc.Checkout(ctx, userID, api.CheckoutRequest{PlanID: planA})
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadGateway, apiErr.Code)
 		assert.Equal(t, "payment provider error", apiErr.Error.Error())
 		assert.Equal(t, payID, failed)
+		assert.Equal(t, "checkout_error", stage)
+		assert.Equal(t, "provider_error", reason)
+		assert.Equal(t, []string{core.EventPaymentFailed}, eventsOf(svc))
+		p := svc.events.(*mocks.Publisher).Payloads[0].(map[string]any)
+		assert.Equal(t, "checkout_error", p["stage"])
+		assert.Equal(t, payID, p["payment_id"])
+	})
+	t.Run("gateway unreachable at checkout: reason provider_unavailable, no event when the row did not flip", func(t *testing.T) {
+		var reason string
+		flip := true
+		pays := &mocks.PaymentRepository{CreateFn: createFn, MarkFailedFn: func(_ context.Context, _, _, re string) (bool, error) {
+			reason = re
+			return flip, nil
+		}}
+		prov := &mocks.PaymentProvider{CreateCheckoutFn: func(context.Context, core.CheckoutRequest) (core.CheckoutResult, error) {
+			return core.CheckoutResult{}, fmt.Errorf("dial: %w", core.ErrProviderUnavailable)
+		}}
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, activePlan(50), save, pays, prov)
+		_, apiErr := svc.Checkout(ctx, userID, api.CheckoutRequest{PlanID: planA})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, "provider_unavailable", reason)
+		assert.Equal(t, []string{core.EventPaymentFailed}, eventsOf(svc))
+
+		flip = false
+		svc = newSubSvc(&mocks.SubscriptionRepository{}, activePlan(50), save, pays, prov)
+		_, apiErr = svc.Checkout(ctx, userID, api.CheckoutRequest{PlanID: planA})
+		require.NotNil(t, apiErr)
+		assert.Empty(t, eventsOf(svc))
+	})
+	t.Run("mark failed error: still a provider error, no event", func(t *testing.T) {
+		pays := &mocks.PaymentRepository{CreateFn: createFn, MarkFailedFn: func(context.Context, string, string, string) (bool, error) {
+			return false, errors.New("db down")
+		}}
+		prov := &mocks.PaymentProvider{CreateCheckoutFn: func(context.Context, core.CheckoutRequest) (core.CheckoutResult, error) {
+			return core.CheckoutResult{}, errors.New("flouci: status 500")
+		}}
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, activePlan(50), save, pays, prov)
+		_, apiErr := svc.Checkout(ctx, userID, api.CheckoutRequest{PlanID: planA})
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusBadGateway, apiErr.Code)
+		assert.Empty(t, eventsOf(svc))
 	})
 	t.Run("provider not configured", func(t *testing.T) {
 		prov := okProvider()
@@ -538,11 +583,18 @@ func TestVerifyPayment(t *testing.T) {
 				return &c, nil
 			},
 			MarkCompletedFn: func(context.Context, string) (bool, error) {
-				if row.Status != "pending" {
+				if row.Status != "pending" && row.Status != "failed" {
 					return false, nil
 				}
 				now, no := fixedNow, int64(7)
 				row.Status, row.CompletedAt, row.ReceiptNo = "completed", &now, &no
+				return true, nil
+			},
+			MarkFailedFn: func(context.Context, string, string, string) (bool, error) {
+				if row.Status != "pending" {
+					return false, nil
+				}
+				row.Status = "failed"
 				return true, nil
 			},
 			SetPeriodFn: func(_ context.Context, _ string, start, end time.Time) error {
@@ -565,7 +617,7 @@ func TestVerifyPayment(t *testing.T) {
 	t.Run("paid: completed without waiting for the webhook", func(t *testing.T) {
 		pays, row := store("pending")
 		svc := newSubSvc(noSub, plans, nil, pays, gateway(true, nil))
-		res, apiErr := svc.VerifyPayment(ctx, userID, payID)
+		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "")
 		require.Nil(t, apiErr)
 		assert.Equal(t, "completed", res.Status)
 		assert.Equal(t, "2026-000007", res.ReceiptNo)
@@ -574,7 +626,7 @@ func TestVerifyPayment(t *testing.T) {
 		assert.Equal(t, []string{core.EventPaymentCompleted, core.EventSubscriptionCreated}, eventsOf(svc))
 
 		// Asking again changes nothing and publishes nothing more.
-		res, apiErr = svc.VerifyPayment(ctx, userID, payID)
+		res, apiErr = svc.VerifyPayment(ctx, userID, payID, "")
 		require.Nil(t, apiErr)
 		assert.Equal(t, "completed", res.Status)
 		assert.Len(t, eventsOf(svc), 2)
@@ -589,7 +641,7 @@ func TestVerifyPayment(t *testing.T) {
 			},
 			ExtendFn: func(_ context.Context, _ string, end time.Time) error { extended = end; return nil },
 		}
-		_, apiErr := newSubSvc(subs, plans, nil, pays, gateway(true, nil)).VerifyPayment(ctx, userID, payID)
+		_, apiErr := newSubSvc(subs, plans, nil, pays, gateway(true, nil)).VerifyPayment(ctx, userID, payID, "")
 		require.Nil(t, apiErr)
 		assert.Equal(t, curEnd.AddDate(0, 0, 30), extended)
 		assert.Equal(t, curEnd, *row.PeriodStart)
@@ -598,33 +650,86 @@ func TestVerifyPayment(t *testing.T) {
 	t.Run("not paid yet or gateway down: still pending", func(t *testing.T) {
 		for _, g := range []*mocks.PaymentProvider{gateway(false, nil), gateway(false, core.ErrProviderUnavailable)} {
 			pays, row := store("pending")
-			res, apiErr := newSubSvc(noSub, plans, nil, pays, g).VerifyPayment(ctx, userID, payID)
+			res, apiErr := newSubSvc(noSub, plans, nil, pays, g).VerifyPayment(ctx, userID, payID, "")
 			require.Nil(t, apiErr)
 			assert.Equal(t, "pending", res.Status)
 			assert.Equal(t, "pending", row.Status)
 			assert.Empty(t, res.ReceiptNo)
 		}
 	})
-	t.Run("failed payment is reported as is, the gateway is not asked", func(t *testing.T) {
+	t.Run("failed payment the gateway does not report paid stays failed, no event", func(t *testing.T) {
 		pays, _ := store("failed")
-		prov := &mocks.PaymentProvider{VerifyPaymentFn: func(context.Context, string) (bool, error) {
-			t.Fatal("must not ask the gateway")
-			return false, nil
-		}}
-		res, apiErr := newSubSvc(noSub, plans, nil, pays, prov).VerifyPayment(ctx, userID, payID)
+		svc := newSubSvc(noSub, plans, nil, pays, gateway(false, nil))
+		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "failed")
 		require.Nil(t, apiErr)
 		assert.Equal(t, "failed", res.Status)
+		assert.Empty(t, eventsOf(svc))
+	})
+	t.Run("late paid answer completes a failed payment", func(t *testing.T) {
+		pays, row := store("failed")
+		svc := newSubSvc(noSub, plans, nil, pays, gateway(true, nil))
+		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "failed")
+		require.Nil(t, apiErr)
+		assert.Equal(t, "completed", res.Status)
+		assert.Equal(t, "completed", row.Status)
+		assert.Equal(t, []string{core.EventPaymentCompleted, core.EventSubscriptionCreated}, eventsOf(svc))
+	})
+	t.Run("outcome failed and not paid: failed once with return_failed/declined", func(t *testing.T) {
+		pays, row := store("pending")
+		var stage, reason string
+		mark := pays.MarkFailedFn
+		pays.MarkFailedFn = func(c context.Context, id, st, re string) (bool, error) {
+			stage, reason = st, re
+			return mark(c, id, st, re)
+		}
+		svc := newSubSvc(noSub, plans, nil, pays, gateway(false, nil))
+		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "failed")
+		require.Nil(t, apiErr)
+		assert.Equal(t, "failed", res.Status)
+		assert.Equal(t, "failed", row.Status)
+		assert.Equal(t, "return_failed", stage)
+		assert.Equal(t, "declined", reason)
+		assert.Equal(t, []string{core.EventPaymentFailed}, eventsOf(svc))
+		p := svc.events.(*mocks.Publisher).Payloads[0].(map[string]any)
+		assert.Equal(t, "flouci", p["provider"])
+		assert.Equal(t, int64(35000), p["amount_millimes"])
+
+		// Asking again publishes nothing more.
+		_, apiErr = svc.VerifyPayment(ctx, userID, payID, "failed")
+		require.Nil(t, apiErr)
+		assert.Len(t, eventsOf(svc), 1)
+	})
+	t.Run("outcome failed is ignored when paid, when the gateway is down, or with another value", func(t *testing.T) {
+		pays, _ := store("pending")
+		svc := newSubSvc(noSub, plans, nil, pays, gateway(true, nil))
+		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "failed")
+		require.Nil(t, apiErr)
+		assert.Equal(t, "completed", res.Status)
+
+		pays, row := store("pending")
+		svc = newSubSvc(noSub, plans, nil, pays, gateway(false, core.ErrProviderUnavailable))
+		_, apiErr = svc.VerifyPayment(ctx, userID, payID, "failed")
+		require.Nil(t, apiErr)
+		assert.Equal(t, "pending", row.Status)
+		assert.Empty(t, eventsOf(svc))
+
+		pays, row = store("pending")
+		svc = newSubSvc(noSub, plans, nil, pays, gateway(false, nil))
+		_, apiErr = svc.VerifyPayment(ctx, userID, payID, "cancelled")
+		require.Nil(t, apiErr)
+		assert.Equal(t, "pending", row.Status)
+		assert.Empty(t, eventsOf(svc))
 	})
 	t.Run("someone else's payment, bad ids", func(t *testing.T) {
 		pays, _ := store("pending")
 		svc := newSubSvc(noSub, plans, nil, pays, gateway(true, nil))
-		_, apiErr := svc.VerifyPayment(ctx, "11111111-2222-3333-4444-555555555555", payID)
+		_, apiErr := svc.VerifyPayment(ctx, "11111111-2222-3333-4444-555555555555", payID, "")
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusNotFound, apiErr.Code)
-		_, apiErr = svc.VerifyPayment(ctx, userID, "nope")
+		_, apiErr = svc.VerifyPayment(ctx, userID, "nope", "")
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
-		_, apiErr = svc.VerifyPayment(ctx, "x", payID)
+		_, apiErr = svc.VerifyPayment(ctx, "x", payID, "")
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
 	})
@@ -813,5 +918,50 @@ func TestSendRenewalReminders(t *testing.T) {
 		_, apiErr := newSubSvc(repo, nil, nil, nil, nil).SendRenewalReminders(context.Background())
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
+	})
+}
+
+func TestExpirePendingPayments(t *testing.T) {
+	ctx := context.Background()
+	t.Run("fails each stale payment once and counts them", func(t *testing.T) {
+		var gotOlder time.Duration
+		var gotLimit int
+		var gotStage, gotReason string
+		pays := &mocks.PaymentRepository{ExpirePendingFn: func(_ context.Context, older time.Duration, limit int, stage, reason string) ([]db.Payment, error) {
+			gotOlder, gotLimit, gotStage, gotReason = older, limit, stage, reason
+			return []db.Payment{
+				{ID: "p1", UserID: userID, PlanID: planA, Provider: "flouci", AmountMillimes: 35000},
+				{ID: "p2", UserID: userID, PlanID: planA, Provider: "flouci", AmountMillimes: 10000},
+			}, nil
+		}}
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, pays, nil)
+		res, apiErr := svc.ExpirePendingPayments(ctx)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 2, res.Failed)
+		assert.Equal(t, time.Hour, gotOlder)
+		assert.Equal(t, 200, gotLimit)
+		assert.Equal(t, "pending_timeout", gotStage)
+		assert.Equal(t, "abandoned", gotReason)
+		assert.Equal(t, []string{core.EventPaymentFailed, core.EventPaymentFailed}, eventsOf(svc))
+		p := svc.events.(*mocks.Publisher).Payloads[1].(map[string]any)
+		assert.Equal(t, "p2", p["payment_id"])
+		assert.Equal(t, "abandoned", p["reason"])
+	})
+	t.Run("nothing stale", func(t *testing.T) {
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, &mocks.PaymentRepository{}, nil)
+		res, apiErr := svc.ExpirePendingPayments(ctx)
+		require.Nil(t, apiErr)
+		assert.Zero(t, res.Failed)
+		assert.Empty(t, eventsOf(svc))
+	})
+	t.Run("repository error", func(t *testing.T) {
+		pays := &mocks.PaymentRepository{ExpirePendingFn: func(context.Context, time.Duration, int, string, string) ([]db.Payment, error) {
+			return nil, errors.New("db down")
+		}}
+		svc := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, pays, nil)
+		_, apiErr := svc.ExpirePendingPayments(ctx)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
+		assert.Empty(t, eventsOf(svc))
 	})
 }

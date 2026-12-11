@@ -13,13 +13,13 @@ Plans and quotas (single source of truth for subscriptions), promo codes, sales,
 
 ## Routes
 - Public: `GET /plans`, `POST /webhooks/:provider`.
-- User: `POST /promo-codes/validate`; `GET /auto-promo` (code to apply by itself, "" when off); `GET /offer-banner` (offer to count down to, `{offer:null}` when none); `POST /subscriptions/checkout|cancel|resume`, `GET /subscriptions/me`; `GET /payments`, `POST /payments/:id/verify`; `GET /receipt-issuer`; `GET /student-discount/me`.
+- User: `POST /promo-codes/validate`; `GET /auto-promo` (code to apply by itself, "" when off); `GET /offer-banner` (offer to count down to, `{offer:null}` when none); `POST /subscriptions/checkout|cancel|resume`, `GET /subscriptions/me`; `GET /payments`, `POST /payments/:id/verify` (`?outcome=failed` = the gateway sent the student back after a failure); `GET /receipt-issuer`; `GET /student-discount/me`.
 - Admin: `/admin/plans` `GET|PUT /admin/auto-promo`; `GET|PUT /admin/offer-banner`; GET|POST, `/:id` PUT|DELETE (deactivate); `/admin/promo-codes` and `/admin/sales` same shape; `PUT /admin/receipt-issuer`; `GET|PUT /admin/student-discount`; `GET /admin/users/:id/subscription|payments`; `GET|POST /admin/users/:id/gifts`; `/admin/free-grants` GET|POST (many emails, same quotas), `/:email` PUT|DELETE.
-- Internal: `GET /internal/quotas/:userId` (resume, email), `POST /internal/subscriptions/renewal-reminders` (schedule), `DELETE /internal/users/:id`.
+- Internal: `GET /internal/quotas/:userId` (resume, email), `POST /internal/subscriptions/renewal-reminders` and `POST /internal/payments/expire-pending` (schedule), `DELETE /internal/users/:id`.
 
 ## Data, events, providers
-- Tables: `plans`, `promo_codes`, `sales`, `subscriptions`, `payments`, `receipt_issuer`, `subscription_gifts`, `student_discount` (one row), `auto_promo` (one row), `offer_banner` (one row), `free_grants` (email PK, lower-case). Latest `0027_offer_banner_config.sql`.
-- Publishes `payment.completed`, `subscription.created`, `subscription.renewal_due` (`due` | `lapsed`), `subscription.gifted`. Consumes nothing.
+- Tables: `plans`, `promo_codes`, `sales`, `subscriptions`, `payments`, `receipt_issuer`, `subscription_gifts`, `student_discount` (one row), `auto_promo` (one row), `offer_banner` (one row), `free_grants` (email PK, lower-case). `payments` has nullable `failure_stage`, `failure_reason` (set when it fails). Latest `0028_payment_failure.sql`.
+- Publishes `payment.completed`, `payment.failed` (user_id, plan_id, payment_id, amount_millimes, provider, stage `checkout_error|return_failed|pending_timeout`, reason `provider_unavailable|provider_error|declined|abandoned`; once per payment, only the call that flips pending->failed publishes), `subscription.created`, `subscription.renewal_due` (`due` | `lapsed`), `subscription.gifted`. Consumes nothing.
 - `core.ProviderFactory` = `map[string]func() PaymentProvider`, only `flouci`; checkout 503 until keys set. Webhook signature constant-time, payment always re-verified with gateway, replays idempotent.
 - Calls account-api `GET /internal/users/:id` (email, `email_verified`) for free grants.
 - Env: `RABBITMQ_URL`, `ACCOUNT_API_URL`, `FRONTEND_URL`, `FLOUCI_BASE_URL|PUBLIC_KEY|PRIVATE_KEY|WEBHOOK_SECRET|WEBHOOK_URL`.
@@ -38,6 +38,7 @@ Plans and quotas (single source of truth for subscriptions), promo codes, sales,
 - Kept launch price: same-plan renewal keeps `launch_millimes` if the gap <= 7 days (`KeepGap`). `POST /promo-codes/validate` prices the plan the same way as checkout (`promoService.priceFor` -> `withKeptLaunch`), so the displayed final price equals the charge.
 - No auto-charge: student pays each period. Cancel stops renewal, access until `ends_at`; resume only before end. 0 TND checkout skips the gateway (`activateFree`).
 - Gift: admin-chosen days (body `{"days":N}`, 1-365, default 30), no payment/receipt; extends a running subscription, else last (or cheapest) plan from now; double-gift guard.
+- Failed payments: checkout gateway error -> `checkout_error`; verify with `?outcome=failed` while the gateway says not paid -> `return_failed`/`declined`; `expire-pending` fails payments pending > 60 min (batch 200) -> `pending_timeout`/`abandoned`. A failed payment still completes if the gateway later says paid (webhook or verify).
 - Renewal reminders: 7 days before end and 7 days after lapse, once per period.
 - Refunds are manual at Flouci (7-day rule, pending legal check); no refund code here.
 

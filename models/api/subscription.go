@@ -79,6 +79,11 @@ type PaymentListResponse struct {
 	Items []PaymentResponse `json:"items"`
 }
 
+// ExpirePendingResponse counts the abandoned pending payments one call marked failed.
+type ExpirePendingResponse struct {
+	Failed int `json:"failed"`
+}
+
 // RenewalRemindersResponse counts the reminders raised by one call: before the end of a period, after a lapse, and
 // those that could not be raised (they are tried again at the next call).
 type RenewalRemindersResponse struct {

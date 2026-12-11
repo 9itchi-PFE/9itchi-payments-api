@@ -189,7 +189,8 @@ type PaymentRepository struct {
 	SetProviderRefFn   func(ctx context.Context, id, ref string) error
 	GetByProviderRefFn func(ctx context.Context, provider, ref string) (*db.Payment, error)
 	MarkCompletedFn    func(ctx context.Context, id string) (bool, error)
-	MarkFailedFn       func(ctx context.Context, id string) error
+	MarkFailedFn       func(ctx context.Context, id, stage, reason string) (bool, error)
+	ExpirePendingFn    func(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error)
 	SetPeriodFn        func(ctx context.Context, id string, start, end time.Time) error
 	GetFn              func(ctx context.Context, userID, id string) (*db.Payment, error)
 	ListCompletedFn    func(ctx context.Context, userID string, limit int) ([]db.Payment, error)
@@ -244,11 +245,18 @@ func (m *PaymentRepository) MarkCompleted(ctx context.Context, id string) (bool,
 	return m.MarkCompletedFn(ctx, id)
 }
 
-func (m *PaymentRepository) MarkFailed(ctx context.Context, id string) error {
+func (m *PaymentRepository) MarkFailed(ctx context.Context, id, stage, reason string) (bool, error) {
 	if m.MarkFailedFn == nil {
-		return nil
+		return false, nil
 	}
-	return m.MarkFailedFn(ctx, id)
+	return m.MarkFailedFn(ctx, id, stage, reason)
+}
+
+func (m *PaymentRepository) ExpirePending(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error) {
+	if m.ExpirePendingFn == nil {
+		return nil, nil
+	}
+	return m.ExpirePendingFn(ctx, olderThan, limit, stage, reason)
 }
 
 type PaymentProvider struct {

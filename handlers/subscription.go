@@ -90,10 +90,10 @@ func ListPayments(svc services.SubscriptionService) gin.HandlerFunc {
 	}
 }
 
-// VerifyPayment: POST /payments/:id/verify (user) where a payment stands, re-checked with the gateway.
+// VerifyPayment: POST /payments/:id/verify (user) where a payment stands, re-checked with the gateway (query outcome=failed: the gateway sent the student back after a failure).
 func VerifyPayment(svc services.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {
-		result, apiErr := svc.VerifyPayment(c.Request.Context(), c.GetString("user_id"), c.Param("id"))
+		result, apiErr := svc.VerifyPayment(c.Request.Context(), c.GetString("user_id"), c.Param("id"), c.Query("outcome"))
 		if apiErr != nil {
 			models.FormatError(c, apiErr)
 			return
@@ -118,6 +118,18 @@ func ResumeSubscription(svc services.SubscriptionService) gin.HandlerFunc {
 func SendRenewalReminders(svc services.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		result, apiErr := svc.SendRenewalReminders(c.Request.Context())
+		if apiErr != nil {
+			models.FormatError(c, apiErr)
+			return
+		}
+		c.JSON(http.StatusOK, result)
+	}
+}
+
+// ExpirePendingPayments: POST /internal/payments/expire-pending (internal) fail the pending payments nobody finished.
+func ExpirePendingPayments(svc services.SubscriptionService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		result, apiErr := svc.ExpirePendingPayments(c.Request.Context())
 		if apiErr != nil {
 			models.FormatError(c, apiErr)
 			return
