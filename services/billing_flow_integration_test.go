@@ -97,11 +97,11 @@ func (p *igProvider) CreateCheckout(_ context.Context, req core.CheckoutRequest)
 	return core.CheckoutResult{Ref: ref, URL: "https://pay.example/" + ref}, nil
 }
 
-func (p *igProvider) VerifyWebhook(payload []byte, signature string) (string, error) {
-	if signature != "ok" {
+func (p *igProvider) VerifyWebhook(req core.WebhookRequest) (string, error) {
+	if req.Signature != "ok" {
 		return "", core.ErrInvalidSignature
 	}
-	return string(payload), nil
+	return string(req.Body), nil
 }
 
 func (p *igProvider) VerifyPayment(_ context.Context, ref string) (bool, error) {
@@ -295,9 +295,9 @@ func TestBillingFlowIntegration(t *testing.T) {
 		assert.True(t, e.mine(t, userID).IsFree)
 
 		e.provider.pay(res.PaymentID)
-		ack, apiErr := e.subs.Webhook(ctx, core.FlouciProviderName, []byte("ref-"+res.PaymentID), "ok")
+		ack, apiErr := e.subs.Webhook(ctx, core.FlouciProviderName, core.WebhookRequest{Method: http.MethodPost, Body: []byte("ref-" + res.PaymentID), Signature: "ok"})
 		igOK(t, ack, apiErr)
-		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, []byte("ref-"+res.PaymentID), "bad")
+		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, core.WebhookRequest{Method: http.MethodPost, Body: []byte("ref-" + res.PaymentID), Signature: "bad"})
 		igCode(t, apiErr, http.StatusUnauthorized)
 
 		pay := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
@@ -318,7 +318,7 @@ func TestBillingFlowIntegration(t *testing.T) {
 		assert.Equal(t, 1, e.usedCount(t, "SAVE20"))
 
 		// replaying completion changes nothing
-		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, []byte("ref-"+res.PaymentID), "ok")
+		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, core.WebhookRequest{Method: http.MethodPost, Body: []byte("ref-" + res.PaymentID), Signature: "ok"})
 		require.Nil(t, apiErr)
 		again := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
 		assert.Equal(t, pay.ReceiptNo, again.ReceiptNo)

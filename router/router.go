@@ -25,6 +25,7 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 	// public endpoints
 	{
 		r.GET("/plans", handlers.ListPlans(services.Plan))
+		r.GET("/webhooks/:provider", handlers.Webhook(services.Subscription))
 		r.POST("/webhooks/:provider", handlers.Webhook(services.Subscription))
 	}
 

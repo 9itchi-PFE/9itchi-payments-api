@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"9itchi-payments-api/core"
 	"9itchi-payments-api/models"
 	"9itchi-payments-api/models/api"
 	"9itchi-payments-api/services"
@@ -65,7 +66,7 @@ func (m *mockPromoSvc) DeletePromo(context.Context, string, string) (*api.Messag
 type mockSubSvc struct {
 	me       func(string) (*api.MySubscriptionResponse, *models.ApiError)
 	checkout func(api.CheckoutRequest) (*api.CheckoutResponse, *models.ApiError)
-	webhook  func(provider string, body []byte, signature string) (*api.MessageResponse, *models.ApiError)
+	webhook  func(provider string, req core.WebhookRequest) (*api.MessageResponse, *models.ApiError)
 	// paymentsOf is the user whose payments were last asked for.
 	paymentsOf string
 }
@@ -107,8 +108,8 @@ func (m *mockSubSvc) ListFailures(_ context.Context, q api.PaymentFailuresQuery)
 func (m *mockSubSvc) ExpirePendingPayments(context.Context) (*api.ExpirePendingResponse, *models.ApiError) {
 	return &api.ExpirePendingResponse{Failed: 3, Abandoned: 2, Completed: 1}, nil
 }
-func (m *mockSubSvc) Webhook(_ context.Context, provider string, body []byte, signature string) (*api.MessageResponse, *models.ApiError) {
-	return m.webhook(provider, body, signature)
+func (m *mockSubSvc) Webhook(_ context.Context, provider string, req core.WebhookRequest) (*api.MessageResponse, *models.ApiError) {
+	return m.webhook(provider, req)
 }
 
 // do runs one handler on a gin engine so path params and JSON binding behave as in production.
@@ -265,33 +266,53 @@ func TestCheckoutHandler(t *testing.T) {
 }
 
 func TestWebhookHandler(t *testing.T) {
-	var gotProvider, gotBody, gotSig string
-	svc := &mockSubSvc{webhook: func(provider string, body []byte, sig string) (*api.MessageResponse, *models.ApiError) {
-		gotProvider, gotBody, gotSig = provider, string(body), sig
-		if sig != "good" {
+	var gotProvider string
+	var gotReq core.WebhookRequest
+	svc := &mockSubSvc{webhook: func(provider string, req core.WebhookRequest) (*api.MessageResponse, *models.ApiError) {
+		gotProvider, gotReq = provider, req
+		if req.Signature != "good" {
 			return nil, &models.ApiError{Code: http.StatusUnauthorized, Error: errors.New("invalid signature")}
 		}
 		return &api.MessageResponse{Message: "ok"}, nil
 	}}
-	run := func(sig string) *httptest.ResponseRecorder {
+	run := func(method, target, body string, headers map[string]string) *httptest.ResponseRecorder {
 		gin.SetMode(gin.TestMode)
 		r := gin.New()
+		r.GET("/webhooks/:provider", Webhook(svc))
 		r.POST("/webhooks/:provider", Webhook(svc))
 		w := httptest.NewRecorder()
-		req := httptest.NewRequest(http.MethodPost, "/webhooks/flouci", strings.NewReader(`{"payment_id":"r1"}`))
-		req.Header.Set("X-Flouci-Signature", sig)
+		req := httptest.NewRequest(method, target, strings.NewReader(body))
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
 		r.ServeHTTP(w, req)
 		return w
 	}
-	w := run("good")
+
+	// v2: POST with the raw body.
+	w := run(http.MethodPost, "/webhooks/flouci", `{"payment_id":"r1"}`, map[string]string{"X-Flouci-Signature": "good"})
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.Equal(t, "flouci", gotProvider)
-	assert.Equal(t, `{"payment_id":"r1"}`, gotBody, "raw body is passed untouched for signature checks")
-	assert.Equal(t, "good", gotSig)
+	assert.Equal(t, core.WebhookRequest{Method: http.MethodPost, Body: []byte(`{"payment_id":"r1"}`), Signature: "good"}, gotReq,
+		"raw body is passed untouched for signature checks")
 
-	w = run("forged")
-	assert.Equal(t, http.StatusUnauthorized, w.Code)
-	assert.Contains(t, w.Body.String(), `"error":"invalid signature"`)
+	// v1: GET with the payment in the query.
+	w = run(http.MethodGet, "/webhooks/flouci?payment_id=r1&success=True", "", map[string]string{"X-Flouci-Signature": "good"})
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.Equal(t, http.MethodGet, gotReq.Method)
+	assert.Equal(t, "payment_id=r1&success=True", gotReq.RawQuery, "raw query is passed untouched")
+
+	// The header without the X- prefix is read too.
+	w = run(http.MethodGet, "/webhooks/flouci?payment_id=r1", "", map[string]string{"Flouci-Signature": "good"})
+	assert.Equal(t, http.StatusOK, w.Code)
+
+	for _, m := range []string{http.MethodGet, http.MethodPost} {
+		w = run(m, "/webhooks/flouci?payment_id=r1", "{}", map[string]string{"X-Flouci-Signature": "forged"})
+		assert.Equal(t, http.StatusUnauthorized, w.Code, m)
+		assert.Contains(t, w.Body.String(), `"error":"invalid signature"`)
+		w = run(m, "/webhooks/flouci?payment_id=r1", "{}", nil)
+		assert.Equal(t, http.StatusUnauthorized, w.Code, m+" without a signature")
+	}
 }
 
 func TestCancelSubscriptionHandler(t *testing.T) {
