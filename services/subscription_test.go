@@ -678,7 +678,10 @@ func TestVerifyPayment(t *testing.T) {
 		pays, row := store("pending")
 		var stage, reason string
 		mark := pays.MarkFailedFn
-		pays.MarkFailedFn = func(c context.Context, id, st, re string) (bool, error) { stage, reason = st, re; return mark(c, id, st, re) }
+		pays.MarkFailedFn = func(c context.Context, id, st, re string) (bool, error) {
+			stage, reason = st, re
+			return mark(c, id, st, re)
+		}
 		svc := newSubSvc(noSub, plans, nil, pays, gateway(false, nil))
 		res, apiErr := svc.VerifyPayment(ctx, userID, payID, "failed")
 		require.Nil(t, apiErr)
