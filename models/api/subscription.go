@@ -79,9 +79,12 @@ type PaymentListResponse struct {
 	Items []PaymentResponse `json:"items"`
 }
 
-// ExpirePendingResponse counts the abandoned pending payments one call marked failed.
+// ExpirePendingResponse counts what one sweep of the stale pending payments did: refused by the gateway (Failed),
+// left by the payer (Abandoned), or found paid after all, the webhook having been lost (Completed).
 type ExpirePendingResponse struct {
-	Failed int `json:"failed"`
+	Failed    int `json:"failed"`
+	Abandoned int `json:"abandoned"`
+	Completed int `json:"completed"`
 }
 
 // RenewalRemindersResponse counts the reminders raised by one call: before the end of a period, after a lapse, and

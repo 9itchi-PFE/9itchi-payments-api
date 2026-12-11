@@ -30,6 +30,7 @@ const (
 const (
 	stageCheckoutError  = "checkout_error"
 	stageReturnFailed   = "return_failed"
+	stageWebhook        = "webhook"
 	stagePendingTimeout = "pending_timeout"
 
 	reasonProviderUnavailable = "provider_unavailable"
@@ -37,10 +38,10 @@ const (
 	reasonDeclined            = "declined"
 	reasonAbandoned           = "abandoned"
 
-	// outcomeFailed is the only ?outcome= value VerifyPayment reads: the gateway sent the student back after a failure.
-	outcomeFailed = "failed"
-	// pendingTimeout is how long a payment may stay pending before it counts as abandoned; expireBatch bounds one call.
+	// pendingTimeout is how long a payment may stay pending before the sweep asks the gateway about it; abandonAfter is
+	// when one the gateway still calls pending counts as abandoned; expireBatch bounds one sweep.
 	pendingTimeout = 60 * time.Minute
+	abandonAfter   = 24 * time.Hour
 	expireBatch    = 200
 )
 
@@ -59,16 +60,17 @@ type SubscriptionService interface {
 	// GET /payments: the user's completed payments (receipts), newest first
 	ListPayments(ctx context.Context, userID string) (*api.PaymentListResponse, *models.ApiError)
 	// POST /payments/:id/verify: where a payment stands; a pending one is re-checked with the gateway and
-	// completed when it is paid, so the return page does not depend on the webhook; outcome "failed" (the gateway
-	// sent the student back after a failure) fails a pending payment the gateway does not report as paid
-	VerifyPayment(ctx context.Context, userID, id, outcome string) (*api.PaymentResponse, *models.ApiError)
+	// completed when it is paid, so the return page does not depend on the webhook; one the gateway says failed or
+	// expired is marked failed (a failed one still completes if the gateway later says paid)
+	VerifyPayment(ctx context.Context, userID, id string) (*api.PaymentResponse, *models.ApiError)
 	// POST /webhooks/:provider: payment provider callback (signature verified, payment re-checked with the provider)
 	Webhook(ctx context.Context, provider string, payload []byte, signature string) (*api.MessageResponse, *models.ApiError)
 	// POST /internal/subscriptions/renewal-reminders: raise subscription.renewal_due for the renewing subscriptions
 	// that end soon or just lapsed, once per period (called by schedule-api)
 	SendRenewalReminders(ctx context.Context) (*api.RenewalRemindersResponse, *models.ApiError)
-	// POST /internal/payments/expire-pending: fail the payments pending for over an hour and raise payment.failed
-	// for each, once (called by schedule-api)
+	// POST /internal/payments/expire-pending: ask the gateway about the payments pending for over an hour: complete
+	// the paid ones (lost webhook), fail the declined and the abandoned ones and raise payment.failed once for each
+	// (called by schedule-api)
 	ExpirePendingPayments(ctx context.Context) (*api.ExpirePendingResponse, *models.ApiError)
 }
 
@@ -232,7 +234,7 @@ func (s *subscriptionService) startPayment(ctx context.Context, pay *db.Payment)
 		if errors.Is(err, core.ErrProviderUnavailable) {
 			reason = reasonProviderUnavailable
 		}
-		s.failPayment(ctx, created, stageCheckoutError, reason)
+		s.failPayment(ctx, created, db.Failure{Stage: stageCheckoutError, Reason: reason})
 		return nil, providerError(err)
 	}
 	if err := s.payments.SetProviderRef(ctx, created.ID, res.Ref); err != nil {
@@ -242,24 +244,57 @@ func (s *subscriptionService) startPayment(ctx context.Context, pay *db.Payment)
 }
 
 // failPayment marks a pending payment failed and raises payment.failed, once: only the call that flipped the row
-// publishes. A failure is logged and never changes what the caller answers.
-func (s *subscriptionService) failPayment(ctx context.Context, pay *db.Payment, stage, reason string) {
-	flipped, err := s.payments.MarkFailed(ctx, pay.ID, stage, reason)
+// publishes. It reports whether it flipped the row. A failure is logged and never changes what the caller answers.
+func (s *subscriptionService) failPayment(ctx context.Context, pay *db.Payment, f db.Failure) bool {
+	flipped, err := s.payments.MarkFailed(ctx, pay.ID, f)
 	if err != nil {
 		utils.Logger.Logger.Errorw("mark payment failed", "payment_id", pay.ID, "error", err)
-		return
+		return false
 	}
 	if flipped {
-		s.publishFailed(ctx, pay, stage, reason)
+		s.publishFailed(ctx, pay, f)
 	}
+	return flipped
 }
 
-func (s *subscriptionService) publishFailed(ctx context.Context, pay *db.Payment, stage, reason string) {
+// publishFailed never sends the decline text (Detail): it stays in the table.
+func (s *subscriptionService) publishFailed(ctx context.Context, pay *db.Payment, f db.Failure) {
 	payload := map[string]any{"user_id": pay.UserID, "plan_id": pay.PlanID, "payment_id": pay.ID, "amount_millimes": pay.AmountMillimes,
-		"provider": pay.Provider, "stage": stage, "reason": reason}
+		"provider": pay.Provider, "stage": f.Stage, "reason": f.Reason, "method": f.Method, "code": f.Code}
 	if err := s.events.Publish(ctx, core.EventPaymentFailed, payload); err != nil {
 		utils.Logger.Logger.Errorw("publish event", "event", core.EventPaymentFailed, "error", err)
 	}
+}
+
+// Outcomes of settle: what changed for a payment the gateway has been asked about.
+const (
+	settledCompleted = "completed"
+	settledFailed    = "failed"
+	settledAbandoned = "abandoned"
+)
+
+// settle applies what the gateway says about a payment that is not completed: paid completes it (and raises the
+// completion events), failed marks it declined at failStage, expired marks it abandoned at expiredStage. pending, or
+// a payment already settled (replay), changes nothing and returns "".
+func (s *subscriptionService) settle(ctx context.Context, pay *db.Payment, info core.PaymentInfo, failStage, expiredStage string) (string, error) {
+	switch info.State {
+	case core.StatePaid:
+		applied, subCreated, err := s.complete(ctx, pay)
+		if err != nil || !applied {
+			return "", err
+		}
+		s.publish(ctx, pay, subCreated)
+		return settledCompleted, nil
+	case core.StateFailed:
+		if s.failPayment(ctx, pay, db.Failure{Stage: failStage, Reason: reasonDeclined, Method: info.Method, Code: info.Code, Detail: info.Detail}) {
+			return settledFailed, nil
+		}
+	case core.StateExpired:
+		if s.failPayment(ctx, pay, db.Failure{Stage: expiredStage, Reason: reasonAbandoned, Method: info.Method}) {
+			return settledAbandoned, nil
+		}
+	}
+	return "", nil
 }
 
 // complete marks the payment completed, creates or extends the subscription and records promo usage in one
@@ -460,7 +495,7 @@ func (s *subscriptionService) ListPayments(ctx context.Context, userID string) (
 	return out, nil
 }
 
-func (s *subscriptionService) VerifyPayment(ctx context.Context, userID, id, outcome string) (*api.PaymentResponse, *models.ApiError) {
+func (s *subscriptionService) VerifyPayment(ctx context.Context, userID, id string) (*api.PaymentResponse, *models.ApiError) {
 	if !isUUID(userID) {
 		return nil, badRequest("invalid user id")
 	}
@@ -473,27 +508,20 @@ func (s *subscriptionService) VerifyPayment(ctx context.Context, userID, id, out
 	}
 	if (pay.Status == paymentPending || pay.Status == paymentFailed) && pay.ProviderRef != nil {
 		// The gateway is asked, never the browser: a pending (or failed) payment only completes when it is really paid.
-		// The outcome the browser reports only fails a payment the gateway does not say is paid.
 		// When the gateway cannot be reached the payment simply stays pending and the client asks again.
 		if newProvider, ok := s.providers[pay.Provider]; ok {
-			paid, verr := newProvider().VerifyPayment(ctx, *pay.ProviderRef)
+			info, verr := newProvider().Inspect(ctx, *pay.ProviderRef)
 			if verr != nil {
 				utils.Logger.Logger.Warnw("verify payment", "payment_id", pay.ID, "error", verr)
-			} else if paid {
-				applied, subCreated, cerr := s.complete(ctx, pay)
+			} else {
+				settled, cerr := s.settle(ctx, pay, info, stageReturnFailed, stagePendingTimeout)
 				if cerr != nil {
 					return nil, repoError(cerr, "payment not found")
 				}
-				if applied {
-					s.publish(ctx, pay, subCreated)
-				}
-				if pay, err = s.payments.Get(ctx, userID, id); err != nil {
-					return nil, repoError(err, "payment not found")
-				}
-			} else if outcome == outcomeFailed && pay.Status == paymentPending {
-				s.failPayment(ctx, pay, stageReturnFailed, reasonDeclined)
-				if pay, err = s.payments.Get(ctx, userID, id); err != nil {
-					return nil, repoError(err, "payment not found")
+				if settled != "" {
+					if pay, err = s.payments.Get(ctx, userID, id); err != nil {
+						return nil, repoError(err, "payment not found")
+					}
 				}
 			}
 		}
@@ -523,19 +551,16 @@ func (s *subscriptionService) Webhook(ctx context.Context, provider string, payl
 	if pay.Status == paymentCompleted {
 		return ack, nil
 	}
-	paid, err := p.VerifyPayment(ctx, ref)
+	info, err := p.Inspect(ctx, ref)
 	if err != nil {
 		return nil, providerError(err)
 	}
-	if !paid {
+	if info.State == core.StatePending {
 		return nil, badRequest("payment not verified")
 	}
-	applied, subCreated, err := s.complete(ctx, pay)
-	if err != nil {
+	// Paid completes; failed or expired is recorded and acknowledged (the gateway need not send it again).
+	if _, err := s.settle(ctx, pay, info, stageWebhook, stageWebhook); err != nil {
 		return nil, repoError(err, "payment not found")
-	}
-	if applied {
-		s.publish(ctx, pay, subCreated)
 	}
 	return ack, nil
 }
@@ -581,14 +606,41 @@ func (s *subscriptionService) SendRenewalReminders(ctx context.Context) (*api.Re
 }
 
 func (s *subscriptionService) ExpirePendingPayments(ctx context.Context) (*api.ExpirePendingResponse, *models.ApiError) {
-	pays, err := s.payments.ExpirePending(ctx, pendingTimeout, expireBatch, stagePendingTimeout, reasonAbandoned)
+	pays, err := s.payments.ListStalePending(ctx, pendingTimeout, expireBatch)
 	if err != nil {
 		return nil, repoError(err, "payment not found")
 	}
+	res := &api.ExpirePendingResponse{}
 	for i := range pays {
-		s.publishFailed(ctx, &pays[i], stagePendingTimeout, reasonAbandoned)
+		pay := &pays[i]
+		var info core.PaymentInfo
+		newProvider, ok := s.providers[pay.Provider]
+		if pay.ProviderRef == nil || !ok {
+			// No reference or no gateway to ask: the payer never got to the gateway, nothing can still complete it.
+			info.State = core.StateExpired
+		} else if info, err = newProvider().Inspect(ctx, *pay.ProviderRef); err != nil {
+			// The gateway cannot say: the payment stays pending and the next sweep asks again.
+			utils.Logger.Logger.Warnw("inspect pending payment", "payment_id", pay.ID, "error", err)
+			continue
+		}
+		if info.State == core.StatePending && s.now().Sub(pay.CreatedAt) > abandonAfter {
+			info.State = core.StateExpired
+		}
+		settled, err := s.settle(ctx, pay, info, stagePendingTimeout, stagePendingTimeout)
+		if err != nil {
+			utils.Logger.Logger.Errorw("complete pending payment", "payment_id", pay.ID, "error", err)
+			continue
+		}
+		switch settled {
+		case settledCompleted:
+			res.Completed++
+		case settledFailed:
+			res.Failed++
+		case settledAbandoned:
+			res.Abandoned++
+		}
 	}
-	return &api.ExpirePendingResponse{Failed: len(pays)}, nil
+	return res, nil
 }
 
 // keeps is the launch price, in millimes, the holder of sub keeps on plan: the launch price they subscribed at,
