@@ -150,6 +150,20 @@ func UserSubscription(svc services.SubscriptionService) gin.HandlerFunc {
 	}
 }
 
+// ListPaymentFailures: GET /admin/payments/failures (admin) the failed payments of a period, newest first. Query from, to
+// (YYYY-MM-DD), kind (failed | abandoned | all), limit.
+func ListPaymentFailures(svc services.SubscriptionService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		result, apiErr := svc.ListFailures(c.Request.Context(), api.PaymentFailuresQuery{
+			From: c.Query("from"), To: c.Query("to"), Kind: c.Query("kind"), Limit: c.Query("limit")})
+		if apiErr != nil {
+			models.FormatError(c, apiErr)
+			return
+		}
+		c.JSON(http.StatusOK, result)
+	}
+}
+
 // UserPayments: GET /admin/users/:id/payments (admin) the completed payments of one student.
 func UserPayments(svc services.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {

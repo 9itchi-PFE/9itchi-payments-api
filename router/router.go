@@ -68,6 +68,7 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 		adminGroup.PUT("/admin/auto-promo", handlers.UpdateAutoPromo(services.AutoPromo))
 		adminGroup.GET("/admin/offer-banner", handlers.GetOfferBanner(services.OfferBanner))
 		adminGroup.PUT("/admin/offer-banner", handlers.UpdateOfferBanner(services.OfferBanner))
+		adminGroup.GET("/admin/payments/failures", handlers.ListPaymentFailures(services.Subscription))
 		adminGroup.GET("/admin/users/:id/subscription", handlers.UserSubscription(services.Subscription))
 		adminGroup.GET("/admin/users/:id/payments", handlers.UserPayments(services.Subscription))
 		adminGroup.GET("/admin/users/:id/gifts", handlers.ListGifts(services.Gift))

@@ -999,3 +999,84 @@ func TestFreeGrantRepository(t *testing.T) {
 	_, err = repo.Upsert(ctx, admin, []string{"Upper@b.tn"}, map[string]int{}, "")
 	assert.Error(t, err, "emails are stored lower-cased")
 }
+
+func TestPaymentFailures(t *testing.T) {
+	store := newTestStore(t)
+	plans := NewPlanRepository(store)
+	repo := NewPaymentRepository(store)
+	ctx := context.Background()
+	const user = "99999999-9999-9999-9999-999999999999"
+	free, err := plans.GetByName(ctx, "Free")
+	require.NoError(t, err)
+	mk := func(age time.Duration, f *db.Failure) *db.Payment {
+		p, err := repo.Create(ctx, &db.Payment{UserID: user, PlanID: free.ID, Provider: "flouci", AmountMillimes: 35000})
+		require.NoError(t, err)
+		if f != nil {
+			ok, err := repo.MarkFailed(ctx, p.ID, *f)
+			require.NoError(t, err)
+			require.True(t, ok)
+		}
+		_, err = store.Conn(ctx).Exec(ctx, `UPDATE payments SET created_at = $2 WHERE id = $1`, p.ID, time.Now().Add(-age))
+		require.NoError(t, err)
+		return p
+	}
+	declined := mk(3*time.Hour, &db.Failure{Stage: "return_failed", Reason: "declined", Method: "card", Code: "140", Detail: "Rejected [140: x]"})
+	_, err = store.Conn(ctx).Exec(ctx, `UPDATE payments SET provider_ref = 'fl-ref' WHERE id = $1`, declined.ID)
+	require.NoError(t, err)
+	checkout := mk(2*time.Hour, &db.Failure{Stage: "checkout_error", Reason: "provider_error"})
+	left := mk(time.Hour, &db.Failure{Stage: "pending_timeout", Reason: "abandoned"})
+	old := mk(10*24*time.Hour, &db.Failure{Stage: "return_failed", Reason: "declined"})
+	legacy := mk(4*time.Hour, nil) // failed before the failure columns existed
+	_, err = store.Conn(ctx).Exec(ctx, `UPDATE payments SET status = 'failed' WHERE id = $1`, legacy.ID)
+	require.NoError(t, err)
+	mk(5*time.Hour, nil) // still pending: never listed
+	done := mk(6*time.Hour, nil)
+	_, err = repo.MarkCompleted(ctx, done.ID)
+	require.NoError(t, err)
+
+	from, to := time.Now().Add(-48*time.Hour), time.Now().Add(time.Hour)
+	ids := func(rows []db.PaymentFailureRow) []string {
+		out := []string{}
+		for _, r := range rows {
+			out = append(out, r.ID)
+		}
+		return out
+	}
+
+	rows, total, err := repo.ListFailures(ctx, from, to, db.FailureKindFailed, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 3, total)
+	assert.Equal(t, []string{checkout.ID, declined.ID, legacy.ID}, ids(rows), "newest first; abandoned, old, pending and completed left out; a null reason counts as failed")
+	assert.Equal(t, db.PaymentFailureRow{ID: checkout.ID, UserID: user, PlanName: "Free", AmountMillimes: 35000, Status: "failed",
+		Provider: "flouci", Stage: "checkout_error", Reason: "provider_error", CreatedAt: rows[0].CreatedAt}, rows[0], "null method, code, detail and provider_ref read as empty")
+	assert.Equal(t, "fl-ref", rows[1].ProviderRef)
+	assert.Equal(t, "card", rows[1].Method)
+	assert.Equal(t, "140", rows[1].Code)
+	assert.Equal(t, "Rejected [140: x]", rows[1].Detail)
+	assert.Empty(t, rows[2].Stage, "legacy row: null stage reads as empty")
+
+	rows, total, err = repo.ListFailures(ctx, from, to, db.FailureKindAbandoned, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 1, total)
+	assert.Equal(t, []string{left.ID}, ids(rows))
+
+	rows, total, err = repo.ListFailures(ctx, from, to, db.FailureKindAll, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 4, total)
+	assert.Len(t, rows, 4)
+
+	rows, total, err = repo.ListFailures(ctx, from, to, db.FailureKindAll, 2)
+	require.NoError(t, err)
+	assert.Equal(t, 4, total, "total is the count before the limit")
+	assert.Equal(t, []string{left.ID, checkout.ID}, ids(rows))
+
+	rows, total, err = repo.ListFailures(ctx, time.Now().Add(-30*24*time.Hour), to, db.FailureKindAll, 100)
+	require.NoError(t, err)
+	assert.Equal(t, 5, total, "a wider period takes the older one")
+	assert.Contains(t, ids(rows), old.ID)
+
+	rows, total, err = repo.ListFailures(ctx, time.Now().Add(-90*24*time.Hour), time.Now().Add(-60*24*time.Hour), db.FailureKindAll, 100)
+	require.NoError(t, err)
+	assert.Zero(t, total)
+	assert.Empty(t, rows)
+}
