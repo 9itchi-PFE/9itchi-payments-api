@@ -427,11 +427,55 @@ func TestPaymentRepository(t *testing.T) {
 	assert.Equal(t, "completed", got.Status)
 	assert.NotNil(t, got.CompletedAt)
 
-	require.NoError(t, repo.MarkFailed(ctx, other.ID))
-	require.NoError(t, repo.MarkFailed(ctx, p.ID), "completed payments are never failed")
+	flipped, err := repo.MarkFailed(ctx, other.ID, "return_failed", "declined")
+	require.NoError(t, err)
+	assert.True(t, flipped)
+	flipped, err = repo.MarkFailed(ctx, other.ID, "return_failed", "declined")
+	require.NoError(t, err)
+	assert.False(t, flipped, "already failed: not flipped twice")
+	flipped, err = repo.MarkFailed(ctx, p.ID, "return_failed", "declined")
+	require.NoError(t, err)
+	assert.False(t, flipped, "completed payments are never failed")
+	var stage, reason string
+	require.NoError(t, store.Conn(ctx).QueryRow(ctx, `SELECT failure_stage, failure_reason FROM payments WHERE id = $1`, other.ID).Scan(&stage, &reason))
+	assert.Equal(t, "return_failed", stage)
+	assert.Equal(t, "declined", reason)
 	got, err = repo.GetByProviderRef(ctx, "flouci", "ref-1")
 	require.NoError(t, err)
 	assert.Equal(t, "completed", got.Status)
+
+	// A failed payment still completes when the gateway says paid later.
+	applied, err = repo.MarkCompleted(ctx, other.ID)
+	require.NoError(t, err)
+	assert.True(t, applied)
+
+	// Expiry: only pending payments older than the window, bounded, oldest first, each flipped once.
+	oldA, err := repo.Create(ctx, newPayment())
+	require.NoError(t, err)
+	oldB, err := repo.Create(ctx, newPayment())
+	require.NoError(t, err)
+	fresh, err := repo.Create(ctx, newPayment())
+	require.NoError(t, err)
+	_, err = store.Conn(ctx).Exec(ctx, `UPDATE payments SET created_at = now() - interval '2 hours' WHERE id = $1`, oldA.ID)
+	require.NoError(t, err)
+	_, err = store.Conn(ctx).Exec(ctx, `UPDATE payments SET created_at = now() - interval '90 minutes' WHERE id = $1`, oldB.ID)
+	require.NoError(t, err)
+	expired, err := repo.ExpirePending(ctx, time.Hour, 1, "pending_timeout", "abandoned")
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	assert.Equal(t, oldA.ID, expired[0].ID)
+	assert.Equal(t, "failed", expired[0].Status)
+	expired, err = repo.ExpirePending(ctx, time.Hour, 200, "pending_timeout", "abandoned")
+	require.NoError(t, err)
+	require.Len(t, expired, 1)
+	assert.Equal(t, oldB.ID, expired[0].ID)
+	expired, err = repo.ExpirePending(ctx, time.Hour, 200, "pending_timeout", "abandoned")
+	require.NoError(t, err)
+	assert.Empty(t, expired, "nothing is flipped twice, fresh and completed ones are left")
+	require.NoError(t, store.Conn(ctx).QueryRow(ctx, `SELECT failure_stage, failure_reason FROM payments WHERE id = $1`, oldA.ID).Scan(&stage, &reason))
+	assert.Equal(t, "pending_timeout", stage)
+	assert.Equal(t, "abandoned", reason)
+	_ = fresh
 }
 
 func TestPaymentReceipts(t *testing.T) {

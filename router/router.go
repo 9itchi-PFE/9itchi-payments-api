@@ -85,6 +85,7 @@ func initializeRoutes(r *gin.Engine, services *services.Services) {
 		internalGroup.DELETE("/internal/users/:id", handlers.EraseUser(services.Erase))
 		internalGroup.GET("/internal/quotas/:userId", handlers.GetQuotas(services.Plan))
 		internalGroup.POST("/internal/subscriptions/renewal-reminders", handlers.SendRenewalReminders(services.Subscription))
+		internalGroup.POST("/internal/payments/expire-pending", handlers.ExpirePendingPayments(services.Subscription))
 	}
 
 	// Fallback

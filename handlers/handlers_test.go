@@ -80,7 +80,7 @@ func (m *mockSubSvc) ListPayments(_ context.Context, uid string) (*api.PaymentLi
 	}
 	return &api.PaymentListResponse{Items: []api.PaymentResponse{{ID: "p1", Status: "completed", ReceiptNo: "2026-000001"}}}, nil
 }
-func (m *mockSubSvc) VerifyPayment(_ context.Context, _ string, id string) (*api.PaymentResponse, *models.ApiError) {
+func (m *mockSubSvc) VerifyPayment(_ context.Context, _ string, id, _ string) (*api.PaymentResponse, *models.ApiError) {
 	if id == "missing" {
 		return nil, &models.ApiError{Code: http.StatusNotFound, Error: errors.New("payment not found")}
 	}
@@ -97,6 +97,9 @@ func (m *mockSubSvc) ResumeSubscription(context.Context, string) (*api.MySubscri
 }
 func (m *mockSubSvc) SendRenewalReminders(context.Context) (*api.RenewalRemindersResponse, *models.ApiError) {
 	return &api.RenewalRemindersResponse{Due: 2, Lapsed: 1}, nil
+}
+func (m *mockSubSvc) ExpirePendingPayments(context.Context) (*api.ExpirePendingResponse, *models.ApiError) {
+	return &api.ExpirePendingResponse{Failed: 3}, nil
 }
 func (m *mockSubSvc) Webhook(_ context.Context, provider string, body []byte, signature string) (*api.MessageResponse, *models.ApiError) {
 	return m.webhook(provider, body, signature)
@@ -356,6 +359,12 @@ func TestSendRenewalRemindersHandler(t *testing.T) {
 	w := do(http.MethodPost, "/internal/subscriptions/renewal-reminders", "/internal/subscriptions/renewal-reminders", "", SendRenewalReminders(&mockSubSvc{}))
 	assert.Equal(t, http.StatusOK, w.Code)
 	assert.JSONEq(t, `{"due":2,"lapsed":1,"failed":0}`, w.Body.String())
+}
+
+func TestExpirePendingPaymentsHandler(t *testing.T) {
+	w := do(http.MethodPost, "/internal/payments/expire-pending", "/internal/payments/expire-pending", "", ExpirePendingPayments(&mockSubSvc{}))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `{"failed":3}`, w.Body.String())
 }
 
 type mockGiftSvc struct {

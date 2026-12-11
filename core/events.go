@@ -17,6 +17,10 @@ const (
 	EventJobsMatched         = "jobs.matched"
 	EventSubscriptionCreated = "subscription.created"
 	EventPaymentCompleted    = "payment.completed"
+	// EventPaymentFailed: a payment ended in failure. Payload: user_id, plan_id, payment_id, amount_millimes,
+	// provider, stage (checkout_error | return_failed | pending_timeout), reason (provider_unavailable |
+	// provider_error | declined | abandoned).
+	EventPaymentFailed = "payment.failed"
 	// EventSubscriptionRenewalDue: a renewing subscription ends soon (stage "due") or ended without a renewal ("lapsed").
 	EventSubscriptionRenewalDue = "subscription.renewal_due"
 	// EventSubscriptionGifted: the team gave a student free days of a plan (no payment, no receipt).

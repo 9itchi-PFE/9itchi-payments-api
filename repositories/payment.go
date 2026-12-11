@@ -18,10 +18,14 @@ type PaymentRepository interface {
 	// SetProviderRef stores the gateway reference of a pending payment (ErrConflict if already used).
 	SetProviderRef(ctx context.Context, id, ref string) error
 	GetByProviderRef(ctx context.Context, provider, ref string) (*db.Payment, error)
-	// MarkCompleted flips a pending payment to completed; applied=false when it was not pending (replay, failed, unknown).
+	// MarkCompleted flips a pending or failed payment (a late paid answer from the gateway) to completed;
+	// applied=false when it was not (replay, completed, unknown).
 	MarkCompleted(ctx context.Context, id string) (applied bool, err error)
-	// MarkFailed flips a pending payment to failed.
-	MarkFailed(ctx context.Context, id string) error
+	// MarkFailed flips a pending payment to failed and stores where and why; flipped=false when it was not pending.
+	MarkFailed(ctx context.Context, id, stage, reason string) (flipped bool, err error)
+	// ExpirePending flips to failed (stage, reason) the pending payments created more than olderThan ago, at most
+	// limit, oldest first, and returns the ones it flipped.
+	ExpirePending(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error)
 	// SetPeriod stores the days a payment paid for.
 	SetPeriod(ctx context.Context, id string, start, end time.Time) error
 	// Get returns one payment of userID (ErrNotFound otherwise).
@@ -83,19 +87,38 @@ func (r *paymentRepository) MarkCompleted(ctx context.Context, id string) (bool,
 	defer cancel()
 	tag, err := r.store.Conn(ctx).Exec(ctx,
 		`UPDATE payments SET status = 'completed', completed_at = now(), updated_at = now(), receipt_no = nextval('payment_receipt_seq')
-		 WHERE id = $1 AND status = 'pending'`, id)
+		 WHERE id = $1 AND status IN ('pending', 'failed')`, id)
 	if err != nil {
 		return false, MapError(err)
 	}
 	return tag.RowsAffected() == 1, nil
 }
 
-func (r *paymentRepository) MarkFailed(ctx context.Context, id string) error {
+func (r *paymentRepository) MarkFailed(ctx context.Context, id, stage, reason string) (bool, error) {
 	ctx, cancel := QueryTimeout(ctx)
 	defer cancel()
-	_, err := r.store.Conn(ctx).Exec(ctx,
-		`UPDATE payments SET status = 'failed', updated_at = now() WHERE id = $1 AND status = 'pending'`, id)
-	return MapError(err)
+	tag, err := r.store.Conn(ctx).Exec(ctx,
+		`UPDATE payments SET status = 'failed', failure_stage = $2, failure_reason = $3, updated_at = now()
+		 WHERE id = $1 AND status = 'pending'`, id, stage, reason)
+	if err != nil {
+		return false, MapError(err)
+	}
+	return tag.RowsAffected() == 1, nil
+}
+
+func (r *paymentRepository) ExpirePending(ctx context.Context, olderThan time.Duration, limit int, stage, reason string) ([]db.Payment, error) {
+	ctx, cancel := QueryTimeout(ctx)
+	defer cancel()
+	rows, err := r.store.Conn(ctx).Query(ctx,
+		`UPDATE payments SET status = 'failed', failure_stage = $3, failure_reason = $4, updated_at = now()
+		 WHERE id IN (SELECT id FROM payments WHERE status = 'pending' AND created_at < now() - make_interval(secs => $1)
+		              ORDER BY created_at LIMIT $2 FOR UPDATE SKIP LOCKED)
+		 RETURNING `+paymentColumns, olderThan.Seconds(), limit, stage, reason)
+	if err != nil {
+		return nil, MapError(err)
+	}
+	out, err := pgx.CollectRows(rows, pgx.RowToStructByName[db.Payment])
+	return out, MapError(err)
 }
 
 func (r *paymentRepository) SetPeriod(ctx context.Context, id string, start, end time.Time) error {

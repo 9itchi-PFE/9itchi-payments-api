@@ -209,7 +209,7 @@ func (e *igEnv) buy(t *testing.T, user, planID, code string) api.PaymentResponse
 	t.Helper()
 	res := igWrap(e.checkout(user, planID, code)).ok(t)
 	e.provider.pay(res.PaymentID)
-	p, apiErr := e.subs.VerifyPayment(context.Background(), user, res.PaymentID)
+	p, apiErr := e.subs.VerifyPayment(context.Background(), user, res.PaymentID, "")
 	return *igOK(t, p, apiErr)
 }
 
@@ -281,7 +281,7 @@ func TestBillingFlowIntegration(t *testing.T) {
 		res := igWrap(e.checkout(userID, plan.ID, "save20")).ok(t)
 		assert.NotEmpty(t, res.PaymentURL)
 		assert.Equal(t, int64(28000), e.provider.amounts["ref-"+res.PaymentID])
-		pending := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
+		pending := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID, "")).ok(t)
 		assert.Equal(t, "pending", pending.Status, "unpaid payment stays pending")
 		assert.True(t, e.mine(t, userID).IsFree)
 
@@ -291,7 +291,7 @@ func TestBillingFlowIntegration(t *testing.T) {
 		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, []byte("ref-"+res.PaymentID), "bad")
 		igCode(t, apiErr, http.StatusUnauthorized)
 
-		pay := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
+		pay := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID, "")).ok(t)
 		assert.Equal(t, "completed", pay.Status)
 		assert.Equal(t, int64(28000), pay.AmountMillimes)
 		assert.Equal(t, int64(7000), pay.DiscountMillimes)
@@ -311,7 +311,7 @@ func TestBillingFlowIntegration(t *testing.T) {
 		// replaying completion changes nothing
 		_, apiErr = e.subs.Webhook(ctx, core.FlouciProviderName, []byte("ref-"+res.PaymentID), "ok")
 		require.Nil(t, apiErr)
-		again := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
+		again := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID, "")).ok(t)
 		assert.Equal(t, pay.ReceiptNo, again.ReceiptNo)
 		assert.True(t, end.Equal(e.mine(t, userID).Subscription.EndsAt))
 		assert.Equal(t, 1, e.usedCount(t, "SAVE20"))
@@ -484,7 +484,7 @@ func TestBillingFlowIntegration(t *testing.T) {
 		res := igWrap(e.checkout(userID, plan.ID, "free100")).ok(t)
 		assert.Empty(t, res.PaymentURL)
 		assert.Equal(t, 0, e.provider.created, "the gateway is never called")
-		pay := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID)).ok(t)
+		pay := igWrap(e.subs.VerifyPayment(ctx, userID, res.PaymentID, "")).ok(t)
 		assert.Equal(t, "completed", pay.Status)
 		assert.Equal(t, "free", pay.Provider)
 		assert.Equal(t, int64(0), pay.AmountMillimes)
