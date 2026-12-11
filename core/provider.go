@@ -12,7 +12,7 @@ import (
 var (
 	// ErrProviderUnavailable means the gateway is not configured or could not be reached.
 	ErrProviderUnavailable = errors.New("payment provider unavailable")
-	// ErrInvalidSignature means the webhook was not signed with the shared secret.
+	// ErrInvalidSignature means the webhook signature is missing, wrong, too old or cannot be checked (no key).
 	ErrInvalidSignature = errors.New("invalid webhook signature")
 	// ErrInvalidPayload means a correctly signed webhook body has no payment reference.
 	ErrInvalidPayload = errors.New("invalid webhook payload")
@@ -55,13 +55,23 @@ type PaymentInfo struct {
 	Detail string
 }
 
+// WebhookRequest is a provider callback as received: its HTTP method, raw query string and raw body (signatures are
+// computed over them byte for byte), and the signature header.
+type WebhookRequest struct {
+	Method    string
+	RawQuery  string
+	Body      []byte
+	Signature string
+}
+
 // PaymentProvider is one pluggable gateway (Flouci, ...). Register it in NewProviderFactory.
 type PaymentProvider interface {
 	// Available reports whether the gateway credentials are configured.
 	Available() bool
 	CreateCheckout(ctx context.Context, req CheckoutRequest) (CheckoutResult, error)
-	// VerifyWebhook checks the signature in constant time and returns the provider payment reference.
-	VerifyWebhook(payload []byte, signature string) (ref string, err error)
+	// VerifyWebhook checks the signature of a callback in constant time and returns the provider payment reference.
+	// What it says is never trusted beyond that reference: the payment is then asked about with Inspect.
+	VerifyWebhook(req WebhookRequest) (ref string, err error)
 	// VerifyPayment asks the gateway whether the payment is really paid (the webhook body is never trusted).
 	VerifyPayment(ctx context.Context, ref string) (paid bool, err error)
 	// Inspect asks the gateway where the payment stands and why it failed (the webhook body is never trusted).

@@ -64,8 +64,8 @@ type SubscriptionService interface {
 	// completed when it is paid, so the return page does not depend on the webhook; one the gateway says failed or
 	// expired is marked failed (a failed one still completes if the gateway later says paid)
 	VerifyPayment(ctx context.Context, userID, id string) (*api.PaymentResponse, *models.ApiError)
-	// POST /webhooks/:provider: payment provider callback (signature verified, payment re-checked with the provider)
-	Webhook(ctx context.Context, provider string, payload []byte, signature string) (*api.MessageResponse, *models.ApiError)
+	// GET|POST /webhooks/:provider: payment provider callback (signature verified, payment re-checked with the provider)
+	Webhook(ctx context.Context, provider string, req core.WebhookRequest) (*api.MessageResponse, *models.ApiError)
 	// POST /internal/subscriptions/renewal-reminders: raise subscription.renewal_due for the renewing subscriptions
 	// that end soon or just lapsed, once per period (called by schedule-api)
 	SendRenewalReminders(ctx context.Context) (*api.RenewalRemindersResponse, *models.ApiError)
@@ -534,13 +534,13 @@ func (s *subscriptionService) VerifyPayment(ctx context.Context, userID, id stri
 	return &res, nil
 }
 
-func (s *subscriptionService) Webhook(ctx context.Context, provider string, payload []byte, signature string) (*api.MessageResponse, *models.ApiError) {
+func (s *subscriptionService) Webhook(ctx context.Context, provider string, req core.WebhookRequest) (*api.MessageResponse, *models.ApiError) {
 	newProvider, ok := s.providers[provider]
 	if !ok {
 		return nil, repoError(repositories.ErrNotFound, "not found")
 	}
 	p := newProvider()
-	ref, err := p.VerifyWebhook(payload, signature)
+	ref, err := p.VerifyWebhook(req)
 	if errors.Is(err, core.ErrInvalidSignature) {
 		return nil, &models.ApiError{Code: http.StatusUnauthorized, Error: errors.New("invalid signature")}
 	}
@@ -559,10 +559,11 @@ func (s *subscriptionService) Webhook(ctx context.Context, provider string, payl
 	if err != nil {
 		return nil, providerError(err)
 	}
+	// Paid completes; failed or expired is recorded; pending changes nothing. All are acknowledged: the gateway
+	// retries on anything but a 2xx, and the sweep settles what is still pending.
 	if info.State == core.StatePending {
-		return nil, badRequest("payment not verified")
+		return ack, nil
 	}
-	// Paid completes; failed or expired is recorded and acknowledged (the gateway need not send it again).
 	if _, err := s.settle(ctx, pay, info, stageWebhook, stageWebhook); err != nil {
 		return nil, repoError(err, "payment not found")
 	}

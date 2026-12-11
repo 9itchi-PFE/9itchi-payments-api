@@ -270,7 +270,7 @@ func (m *PaymentRepository) ListStalePending(ctx context.Context, olderThan time
 type PaymentProvider struct {
 	AvailableFn        func() bool
 	CreateCheckoutFn   func(ctx context.Context, req core.CheckoutRequest) (core.CheckoutResult, error)
-	VerifyWebhookFn    func(payload []byte, signature string) (string, error)
+	VerifyWebhookFn    func(req core.WebhookRequest) (string, error)
 	VerifyPaymentFn    func(ctx context.Context, ref string) (bool, error)
 	InspectFn          func(ctx context.Context, ref string) (core.PaymentInfo, error)
 	CreateCheckoutCall int
@@ -286,11 +286,11 @@ func (m *PaymentProvider) CreateCheckout(ctx context.Context, req core.CheckoutR
 	return m.CreateCheckoutFn(ctx, req)
 }
 
-func (m *PaymentProvider) VerifyWebhook(payload []byte, signature string) (string, error) {
+func (m *PaymentProvider) VerifyWebhook(req core.WebhookRequest) (string, error) {
 	if m.VerifyWebhookFn == nil {
 		return "", nil
 	}
-	return m.VerifyWebhookFn(payload, signature)
+	return m.VerifyWebhookFn(req)
 }
 
 func (m *PaymentProvider) VerifyPayment(ctx context.Context, ref string) (bool, error) {

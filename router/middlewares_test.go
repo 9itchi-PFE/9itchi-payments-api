@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	"9itchi-payments-api/services"
 	"9itchi-payments-api/utils"
 
 	"github.com/gin-gonic/gin"
@@ -52,4 +53,19 @@ func TestRequireRole(t *testing.T) {
 	r := authEngine(t)
 	assert.Equal(t, http.StatusForbidden, do(r, "/admin", "Bearer "+tokenFor(t, "candidate", utils.TokenAccess)))
 	assert.Equal(t, http.StatusOK, do(r, "/admin", "Bearer "+tokenFor(t, "admin", utils.TokenAccess)))
+}
+
+// Flouci calls the webhook with a GET (v1) or a POST (v2); both are public (no JWT) and signature-checked in the handler.
+func TestWebhookRoutes(t *testing.T) {
+	gin.SetMode(gin.TestMode)
+	r := gin.New()
+	initializeRoutes(r, &services.Services{})
+	found := map[string]bool{}
+	for _, ro := range r.Routes() {
+		if ro.Path == "/webhooks/:provider" {
+			found[ro.Method] = true
+		}
+	}
+	assert.True(t, found[http.MethodGet], "v1 GET")
+	assert.True(t, found[http.MethodPost], "v2 POST")
 }

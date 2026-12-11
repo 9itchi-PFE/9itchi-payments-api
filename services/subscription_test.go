@@ -265,7 +265,8 @@ func TestWebhook(t *testing.T) {
 		Status: "pending", AmountMillimes: 40000}
 	signed := func(paid bool) *mocks.PaymentProvider {
 		return &mocks.PaymentProvider{
-			VerifyWebhookFn: func(_ []byte, sig string) (string, error) {
+			VerifyWebhookFn: func(req core.WebhookRequest) (string, error) {
+				sig := req.Signature
 				if sig != "good" {
 					return "", core.ErrInvalidSignature
 				}
@@ -293,7 +294,7 @@ func TestWebhook(t *testing.T) {
 	}
 
 	t.Run("unknown provider", func(t *testing.T) {
-		_, apiErr := newSubSvc(nil, nil, nil, nil, signed(true)).Webhook(ctx, "stripe", []byte("{}"), "good")
+		_, apiErr := newSubSvc(nil, nil, nil, nil, signed(true)).Webhook(ctx, "stripe", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusNotFound, apiErr.Code)
 	})
@@ -302,26 +303,26 @@ func TestWebhook(t *testing.T) {
 			t.Fatal("must not touch payments")
 			return false, nil
 		}}
-		_, apiErr := newSubSvc(nil, nil, nil, pays, signed(true)).Webhook(ctx, "flouci", []byte("{}"), "forged")
+		_, apiErr := newSubSvc(nil, nil, nil, pays, signed(true)).Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "forged"})
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusUnauthorized, apiErr.Code)
 		assert.Equal(t, "invalid signature", apiErr.Error.Error())
 	})
 	t.Run("payment unknown to us", func(t *testing.T) {
 		pays := &mocks.PaymentRepository{GetByProviderRefFn: func(context.Context, string, string) (*db.Payment, error) { return nil, repositories.ErrNotFound }}
-		_, apiErr := newSubSvc(nil, nil, nil, pays, signed(true)).Webhook(ctx, "flouci", []byte("{}"), "good")
+		_, apiErr := newSubSvc(nil, nil, nil, pays, signed(true)).Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusNotFound, apiErr.Code)
 	})
-	t.Run("provider says not paid", func(t *testing.T) {
+	t.Run("provider says still pending", func(t *testing.T) {
 		pays := &mocks.PaymentRepository{GetByProviderRefFn: lookup(pending), MarkCompletedFn: func(context.Context, string) (bool, error) {
 			t.Fatal("must not complete an unverified payment")
 			return false, nil
 		}}
 		svc := newSubSvc(nil, nil, nil, pays, signed(false))
-		_, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
-		require.NotNil(t, apiErr)
-		assert.Equal(t, http.StatusBadRequest, apiErr.Code)
+		ack, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodGet, RawQuery: "payment_id=ref-1&success=False", Signature: "good"})
+		require.Nil(t, apiErr, "still pending: acknowledged so the gateway stops retrying; the sweep settles it")
+		assert.Equal(t, "ok", ack.Message)
 		assert.Empty(t, eventsOf(svc))
 	})
 	t.Run("provider says failed or expired: recorded, acknowledged", func(t *testing.T) {
@@ -340,7 +341,7 @@ func TestWebhook(t *testing.T) {
 			prov := signed(false)
 			prov.InspectFn = func(context.Context, string) (core.PaymentInfo, error) { return c.info, nil }
 			svc := newSubSvc(nil, nil, nil, pays, prov)
-			ack, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
+			ack, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 			require.Nil(t, apiErr)
 			assert.Equal(t, "ok", ack.Message)
 			assert.Equal(t, c.want, got)
@@ -351,7 +352,7 @@ func TestWebhook(t *testing.T) {
 		prov := signed(true)
 		prov.VerifyPaymentFn = func(context.Context, string) (bool, error) { return false, errors.New("boom") }
 		pays := &mocks.PaymentRepository{GetByProviderRefFn: lookup(pending)}
-		_, apiErr := newSubSvc(nil, nil, nil, pays, prov).Webhook(ctx, "flouci", []byte("{}"), "good")
+		_, apiErr := newSubSvc(nil, nil, nil, pays, prov).Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.NotNil(t, apiErr)
 		assert.Equal(t, http.StatusBadGateway, apiErr.Code)
 	})
@@ -363,7 +364,7 @@ func TestWebhook(t *testing.T) {
 		promos := &mocks.PromoRepository{IncrementUsageFn: func(_ context.Context, id string) (bool, error) { promoUsed = append(promoUsed, id); return true, nil }}
 		plans := &mocks.PlanRepository{GetByIDFn: func(context.Context, string) (*db.Plan, error) { return &db.Plan{ID: planA, DurationDays: 30}, nil }}
 		svc := newSubSvc(noSub(&created), plans, promos, pays, signed(true))
-		res, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
+		res, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.Nil(t, apiErr)
 		assert.Equal(t, "ok", res.Message)
 		require.Len(t, created, 1)
@@ -394,7 +395,7 @@ func TestWebhook(t *testing.T) {
 			MarkCompletedFn: func(context.Context, string) (bool, error) { return true, nil }}
 		plans := &mocks.PlanRepository{GetByIDFn: func(context.Context, string) (*db.Plan, error) { return &db.Plan{ID: planA, DurationDays: 30}, nil }}
 		svc := newSubSvc(subs, plans, &mocks.PromoRepository{}, pays, signed(true))
-		_, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
+		_, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.Nil(t, apiErr)
 		assert.Equal(t, end.AddDate(0, 0, 30), extended)
 		assert.Equal(t, []string{core.EventPaymentCompleted}, eventsOf(svc))
@@ -421,7 +422,7 @@ func TestWebhook(t *testing.T) {
 			MarkCompletedFn: func(context.Context, string) (bool, error) { return true, nil }}
 		plans := &mocks.PlanRepository{GetByIDFn: func(context.Context, string) (*db.Plan, error) { return &db.Plan{ID: planA, DurationDays: 365}, nil }}
 		svc := newSubSvc(subs, plans, &mocks.PromoRepository{}, pays, signed(true))
-		_, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
+		_, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 		require.Nil(t, apiErr)
 		assert.True(t, expired)
 		require.Len(t, created, 1)
@@ -437,7 +438,7 @@ func TestWebhook(t *testing.T) {
 		for name, pays := range map[string]*mocks.PaymentRepository{"already completed": replayed, "lost the race": raced} {
 			var created []*db.Subscription
 			svc := newSubSvc(noSub(&created), &mocks.PlanRepository{}, &mocks.PromoRepository{}, pays, signed(true))
-			res, apiErr := svc.Webhook(ctx, "flouci", []byte("{}"), "good")
+			res, apiErr := svc.Webhook(ctx, "flouci", core.WebhookRequest{Method: http.MethodPost, Body: []byte("{}"), Signature: "good"})
 			require.Nil(t, apiErr, name)
 			assert.Equal(t, "ok", res.Message, name)
 			assert.Empty(t, created, name)

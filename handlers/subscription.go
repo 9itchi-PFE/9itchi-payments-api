@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 
+	"9itchi-payments-api/core"
 	"9itchi-payments-api/models"
 	"9itchi-payments-api/models/api"
 	"9itchi-payments-api/services"
@@ -57,7 +58,8 @@ func CancelSubscription(svc services.SubscriptionService) gin.HandlerFunc {
 // maxWebhookBody caps the raw webhook body read into memory.
 const maxWebhookBody = 1 << 20
 
-// Webhook: POST /webhooks/:provider (public) payment provider callback (signature verified).
+// Webhook: GET|POST /webhooks/:provider (public) payment provider callback (signature verified): Flouci v1 is a GET
+// with the payment in the query, v2 a POST with a JSON body.
 func Webhook(svc services.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {
 		body, err := io.ReadAll(http.MaxBytesReader(c.Writer, c.Request.Body, maxWebhookBody))
@@ -69,7 +71,8 @@ func Webhook(svc services.SubscriptionService) gin.HandlerFunc {
 		if signature == "" {
 			signature = c.GetHeader("Flouci-Signature")
 		}
-		result, apiErr := svc.Webhook(c.Request.Context(), c.Param("provider"), body, signature)
+		result, apiErr := svc.Webhook(c.Request.Context(), c.Param("provider"), core.WebhookRequest{
+			Method: c.Request.Method, RawQuery: c.Request.URL.RawQuery, Body: body, Signature: signature})
 		if apiErr != nil {
 			models.FormatError(c, apiErr)
 			return

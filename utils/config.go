@@ -23,12 +23,11 @@ type AppConfig struct {
 	// Peer service base URLs.
 	AccountAPIURL string
 	// Flouci gateway (all optional; checkout answers 503 while the keys are empty). Never log the keys or secret.
-	FlouciBaseURL       string
-	FlouciPublicKey     string
-	FlouciPrivateKey    string
-	FlouciWebhookSecret string
-	FlouciWebhookURL    string
-	FrontendURL         string
+	FlouciBaseURL    string
+	FlouciPublicKey  string
+	FlouciPrivateKey string
+	FlouciWebhookURL string
+	FrontendURL      string
 }
 
 // LoadConfig loads configuration from environment variables.
@@ -48,7 +47,6 @@ func LoadConfig() AppConfig {
 		FlouciBaseURL:          getStringWithDefault("FLOUCI_BASE_URL", "https://developers.flouci.com"),
 		FlouciPublicKey:        getStringWithDefault("FLOUCI_PUBLIC_KEY", ""),
 		FlouciPrivateKey:       getStringWithDefault("FLOUCI_PRIVATE_KEY", ""),
-		FlouciWebhookSecret:    getStringWithDefault("FLOUCI_WEBHOOK_SECRET", ""),
 		FlouciWebhookURL:       getStringWithDefault("FLOUCI_WEBHOOK_URL", ""),
 		FrontendURL:            getStringWithDefault("FRONTEND_URL", "http://localhost:3000"),
 	}
