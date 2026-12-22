@@ -76,6 +76,10 @@ type SubscriptionService interface {
 	// GET /admin/payments/failures: the failed payments of a period (UTC days of created_at, default the last 30,
 	// at most 366), newest first; kind failed (default, not abandoned) | abandoned | all; limit default 100, max 500
 	ListFailures(ctx context.Context, q api.PaymentFailuresQuery) (*api.PaymentFailuresResponse, *models.ApiError)
+	// GET /admin/subscriptions/active: every student whose subscription period includes now (a stopped renewal and
+	// a gift count), one row per student with the plan that ends last. Free grants are not shown (granted is false):
+	// they are matched by email in account-api, which this list does not call.
+	ListActive(ctx context.Context) (*api.ActiveSubscribersResponse, *models.ApiError)
 }
 
 type subscriptionService struct {
@@ -701,6 +705,18 @@ func (s *subscriptionService) ListFailures(ctx context.Context, q api.PaymentFai
 	for _, r := range rows {
 		out.Items = append(out.Items, api.PaymentFailureItem{ID: r.ID, UserID: r.UserID, PlanName: r.PlanName, AmountMillimes: r.AmountMillimes,
 			Status: r.Status, Provider: r.Provider, ProviderRef: r.ProviderRef, Stage: r.Stage, Reason: r.Reason, Method: r.Method, Code: r.Code, Detail: r.Detail, CreatedAt: r.CreatedAt})
+	}
+	return out, nil
+}
+
+func (s *subscriptionService) ListActive(ctx context.Context) (*api.ActiveSubscribersResponse, *models.ApiError) {
+	rows, err := s.repo.ListActive(ctx)
+	if err != nil {
+		return nil, repoError(err, "subscription not found")
+	}
+	out := &api.ActiveSubscribersResponse{Items: make([]api.ActiveSubscriberItem, 0, len(rows)), Total: len(rows)}
+	for _, r := range rows {
+		out.Items = append(out.Items, api.ActiveSubscriberItem{UserID: r.UserID, PlanID: r.PlanID, PlanName: r.PlanName, EndsAt: r.EndsAt})
 	}
 	return out, nil
 }

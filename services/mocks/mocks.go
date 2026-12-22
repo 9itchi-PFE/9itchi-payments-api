@@ -133,6 +133,14 @@ type SubscriptionRepository struct {
 	ClaimRemindersFn  func(ctx context.Context, stage string, window time.Duration, limit int) ([]db.RenewalReminder, error)
 	ReleaseReminderFn func(ctx context.Context, subscriptionID, stage string) error
 	HasActiveOnPlanFn func(ctx context.Context, planID string) (bool, error)
+	ListActiveFn      func(ctx context.Context) ([]db.ActiveSubscriber, error)
+}
+
+func (m *SubscriptionRepository) ListActive(ctx context.Context) ([]db.ActiveSubscriber, error) {
+	if m.ListActiveFn == nil {
+		return nil, nil
+	}
+	return m.ListActiveFn(ctx)
 }
 
 func (m *SubscriptionRepository) HasActiveOnPlan(ctx context.Context, planID string) (bool, error) {

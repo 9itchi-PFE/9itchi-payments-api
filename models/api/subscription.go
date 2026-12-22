@@ -118,6 +118,22 @@ type PaymentFailuresResponse struct {
 	Total int                  `json:"total"`
 }
 
+// ActiveSubscriberItem is one student of GET /admin/subscriptions/active. Granted is always false: free grants are
+// matched by email in account-api, which this list does not call, so grants are not shown.
+type ActiveSubscriberItem struct {
+	UserID   string    `json:"user_id"`
+	PlanID   string    `json:"plan_id"`
+	PlanName string    `json:"plan_name"`
+	EndsAt   time.Time `json:"ends_at"`
+	Granted  bool      `json:"granted"`
+}
+
+// ActiveSubscribersResponse lists every student whose subscription period includes now, one row per student.
+type ActiveSubscribersResponse struct {
+	Items []ActiveSubscriberItem `json:"items"`
+	Total int                    `json:"total"`
+}
+
 // PaymentFailuresQuery holds the raw query of GET /admin/payments/failures; the service validates it.
 type PaymentFailuresQuery struct {
 	From, To, Kind, Limit string

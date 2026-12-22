@@ -1077,6 +1077,34 @@ func countOf(names []string, want string) int {
 	return n
 }
 
+func TestListActive(t *testing.T) {
+	ctx := context.Background()
+	t.Run("maps rows, granted stays false", func(t *testing.T) {
+		repo := &mocks.SubscriptionRepository{ListActiveFn: func(context.Context) ([]db.ActiveSubscriber, error) {
+			return []db.ActiveSubscriber{{UserID: "u1", PlanID: "p1", PlanName: "Mensuel", EndsAt: fixedNow}, {UserID: "u2", PlanID: "p2", PlanName: "Annuel", EndsAt: fixedNow}}, nil
+		}}
+		res, apiErr := newSubSvc(repo, &mocks.PlanRepository{}, nil, &mocks.PaymentRepository{}, nil).ListActive(ctx)
+		require.Nil(t, apiErr)
+		assert.Equal(t, 2, res.Total)
+		assert.Equal(t, []api.ActiveSubscriberItem{
+			{UserID: "u1", PlanID: "p1", PlanName: "Mensuel", EndsAt: fixedNow},
+			{UserID: "u2", PlanID: "p2", PlanName: "Annuel", EndsAt: fixedNow},
+		}, res.Items)
+	})
+	t.Run("nobody: empty list, not null", func(t *testing.T) {
+		res, apiErr := newSubSvc(&mocks.SubscriptionRepository{}, &mocks.PlanRepository{}, nil, &mocks.PaymentRepository{}, nil).ListActive(ctx)
+		require.Nil(t, apiErr)
+		assert.NotNil(t, res.Items)
+		assert.Zero(t, res.Total)
+	})
+	t.Run("repository error", func(t *testing.T) {
+		repo := &mocks.SubscriptionRepository{ListActiveFn: func(context.Context) ([]db.ActiveSubscriber, error) { return nil, errors.New("db down") }}
+		_, apiErr := newSubSvc(repo, &mocks.PlanRepository{}, nil, &mocks.PaymentRepository{}, nil).ListActive(ctx)
+		require.NotNil(t, apiErr)
+		assert.Equal(t, http.StatusInternalServerError, apiErr.Code)
+	})
+}
+
 func TestListFailures(t *testing.T) {
 	ctx := context.Background()
 	today := fixedNow.UTC().Truncate(24 * time.Hour)

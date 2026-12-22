@@ -283,6 +283,98 @@ func TestSubscriptionRepositoryActive(t *testing.T) {
 	assert.Equal(t, "active", got.Status)
 }
 
+func TestSubscriptionListActive(t *testing.T) {
+	store := newTestStore(t)
+	plans := NewPlanRepository(store)
+	subs := NewSubscriptionRepository(store)
+	ctx := context.Background()
+
+	monthly, err := plans.Create(ctx, &db.Plan{Name: "Mensuel", Price: 35, DurationDays: 30, Quotas: map[string]int{}, Active: true})
+	require.NoError(t, err)
+	yearly, err := plans.Create(ctx, &db.Plan{Name: "Annuel", Price: 300, DurationDays: 365, Quotas: map[string]int{}, Active: true})
+	require.NoError(t, err)
+
+	rows, err := subs.ListActive(ctx)
+	require.NoError(t, err)
+	assert.Empty(t, rows)
+
+	const (
+		active    = "00000000-0000-0000-0000-000000000001"
+		expired   = "00000000-0000-0000-0000-000000000002"
+		stopped   = "00000000-0000-0000-0000-000000000003"
+		gifted    = "00000000-0000-0000-0000-000000000004"
+		twoPlans  = "00000000-0000-0000-0000-000000000005"
+		lapsedRow = "00000000-0000-0000-0000-000000000006"
+		oldStatus = "00000000-0000-0000-0000-000000000007"
+	)
+	add := func(uid, planID, status string, ends time.Duration, stoppedAt bool) {
+		_, err := store.Conn(ctx).Exec(ctx,
+			`INSERT INTO subscriptions (user_id, plan_id, status, amount, starts_at, ends_at, stopped_at)
+			 VALUES ($1, $2, $3, 10, now() - interval '40 days', now() + make_interval(secs => $4), CASE WHEN $5 THEN now() END)`,
+			uid, planID, status, ends.Seconds(), stoppedAt)
+		require.NoError(t, err)
+	}
+	add(active, monthly.ID, "active", 10*24*time.Hour, false)
+	add(expired, monthly.ID, "expired", -time.Hour, false)
+	add(stopped, monthly.ID, "active", 2*24*time.Hour, true) // renewal stopped, period not over
+	add(lapsedRow, monthly.ID, "active", -time.Hour, false)  // still marked active, but over
+	add(oldStatus, monthly.ID, "cancelled", 24*time.Hour, false)
+	add(twoPlans, monthly.ID, "expired", 5*24*time.Hour, false)
+	add(twoPlans, yearly.ID, "active", 300*24*time.Hour, false)
+
+	// A gift extends or creates an active subscription (see GiveDays): it counts like any other.
+	_, err = subs.Create(ctx, &db.Subscription{UserID: gifted, PlanID: yearly.ID, Amount: 0, StartsAt: time.Now(), EndsAt: time.Now().Add(30 * 24 * time.Hour)})
+	require.NoError(t, err)
+
+	rows, err = subs.ListActive(ctx)
+	require.NoError(t, err)
+	got := map[string]db.ActiveSubscriber{}
+	for _, r := range rows {
+		got[r.UserID] = r
+	}
+	require.Len(t, rows, 4, "one row per user, expired, lapsed and cancelled rows left out")
+	assert.Equal(t, "Mensuel", got[active].PlanName)
+	assert.Equal(t, monthly.ID, got[active].PlanID)
+	assert.WithinDuration(t, time.Now().Add(10*24*time.Hour), got[active].EndsAt, time.Minute)
+	assert.Contains(t, got, stopped, "a stopped renewal is still running until it ends")
+	assert.Equal(t, "Annuel", got[gifted].PlanName)
+	assert.Equal(t, "Annuel", got[twoPlans].PlanName)
+	assert.NotContains(t, got, expired)
+	assert.NotContains(t, got, lapsedRow)
+	assert.NotContains(t, got, oldStatus)
+	assert.True(t, rows[0].UserID < rows[1].UserID, "ordered by user id")
+}
+
+func TestSubscriptionListActiveLatestEndWins(t *testing.T) {
+	store := newTestStore(t)
+	plans := NewPlanRepository(store)
+	subs := NewSubscriptionRepository(store)
+	ctx := context.Background()
+	const user = "00000000-0000-0000-0000-0000000000aa"
+
+	monthly, err := plans.Create(ctx, &db.Plan{Name: "Mensuel", Price: 35, DurationDays: 30, Quotas: map[string]int{}, Active: true})
+	require.NoError(t, err)
+	yearly, err := plans.Create(ctx, &db.Plan{Name: "Annuel", Price: 300, DurationDays: 365, Quotas: map[string]int{}, Active: true})
+	require.NoError(t, err)
+	// The unique index keeps one active row per user; drop it to check the query alone never returns two.
+	_, err = store.Conn(ctx).Exec(ctx, `DROP INDEX uq_subscriptions_user_active`)
+	require.NoError(t, err)
+	for _, s := range []struct {
+		plan string
+		days int
+	}{{yearly.ID, 360}, {monthly.ID, 25}} {
+		_, err = store.Conn(ctx).Exec(ctx,
+			`INSERT INTO subscriptions (user_id, plan_id, status, amount, starts_at, ends_at)
+			 VALUES ($1, $2, 'active', 10, now() - interval '5 days', now() + make_interval(days => $3))`, user, s.plan, s.days)
+		require.NoError(t, err)
+	}
+
+	rows, err := subs.ListActive(ctx)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	assert.Equal(t, "Annuel", rows[0].PlanName)
+}
+
 func TestSubscriptionActiveIgnoresLapsed(t *testing.T) {
 	store := newTestStore(t)
 	plans := NewPlanRepository(store)

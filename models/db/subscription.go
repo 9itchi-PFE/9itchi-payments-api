@@ -20,6 +20,14 @@ type Subscription struct {
 	UpdatedAt      time.Time `db:"updated_at" json:"updated_at"`
 }
 
+// ActiveSubscriber is the running subscription of one user (the one ending last), with the name of its plan.
+type ActiveSubscriber struct {
+	UserID   string    `db:"user_id" json:"user_id"`
+	PlanID   string    `db:"plan_id" json:"plan_id"`
+	PlanName string    `db:"plan_name" json:"plan_name"`
+	EndsAt   time.Time `db:"ends_at" json:"ends_at"`
+}
+
 // KeepGap is the longest gap between the end of a subscription and its renewal for the student to keep their
 // launch price.
 const KeepGap = 7 * 24 * time.Hour

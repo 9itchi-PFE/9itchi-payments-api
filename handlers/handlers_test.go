@@ -105,6 +105,9 @@ func (m *mockSubSvc) ListFailures(_ context.Context, q api.PaymentFailuresQuery)
 	}
 	return &api.PaymentFailuresResponse{Items: []api.PaymentFailureItem{{ID: "p1", Reason: q.Kind + q.Limit}}, Total: 7}, nil
 }
+func (m *mockSubSvc) ListActive(context.Context) (*api.ActiveSubscribersResponse, *models.ApiError) {
+	return &api.ActiveSubscribersResponse{Items: []api.ActiveSubscriberItem{{UserID: "u1", PlanID: "p1", PlanName: "Mensuel"}}, Total: 1}, nil
+}
 func (m *mockSubSvc) ExpirePendingPayments(context.Context) (*api.ExpirePendingResponse, *models.ApiError) {
 	return &api.ExpirePendingResponse{Failed: 3, Abandoned: 2, Completed: 1}, nil
 }
@@ -395,6 +398,12 @@ func TestListPaymentFailuresHandler(t *testing.T) {
 	assert.Contains(t, w.Body.String(), `"total":7`)
 	w = do(http.MethodGet, "/admin/payments/failures", "/admin/payments/failures?from=bad", "", ListPaymentFailures(&mockSubSvc{}))
 	assert.Equal(t, http.StatusBadRequest, w.Code)
+}
+
+func TestListActiveSubscriptionsHandler(t *testing.T) {
+	w := do(http.MethodGet, "/admin/subscriptions/active", "/admin/subscriptions/active", "", ListActiveSubscriptions(&mockSubSvc{}))
+	assert.Equal(t, http.StatusOK, w.Code)
+	assert.JSONEq(t, `{"items":[{"user_id":"u1","plan_id":"p1","plan_name":"Mensuel","ends_at":"0001-01-01T00:00:00Z","granted":false}],"total":1}`, w.Body.String())
 }
 
 func TestExpirePendingPaymentsHandler(t *testing.T) {
