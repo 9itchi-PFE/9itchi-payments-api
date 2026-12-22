@@ -167,6 +167,18 @@ func ListPaymentFailures(svc services.SubscriptionService) gin.HandlerFunc {
 	}
 }
 
+// ListActiveSubscriptions: GET /admin/subscriptions/active (admin) the students whose subscription is running now.
+func ListActiveSubscriptions(svc services.SubscriptionService) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		result, apiErr := svc.ListActive(c.Request.Context())
+		if apiErr != nil {
+			models.FormatError(c, apiErr)
+			return
+		}
+		c.JSON(http.StatusOK, result)
+	}
+}
+
 // UserPayments: GET /admin/users/:id/payments (admin) the completed payments of one student.
 func UserPayments(svc services.SubscriptionService) gin.HandlerFunc {
 	return func(c *gin.Context) {
